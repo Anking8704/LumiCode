@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://anking8704.github.io/LumiCode/sitemap.xml
