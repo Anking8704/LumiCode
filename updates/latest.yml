@@ -1,0 +1,9 @@
+version: 0.2.2
+files:
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.2/LumiCode-0.2.2-x64.exe
+    sha512: xd5jW/67GfK+YivfGDqpORbbYFV8MMFDgvCKI0qZ/EInfd/UEwAmqYVksJQO37VkDkNYF+Fl8X+6IHvY/YY6sw==
+    size: 243347757
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.2/LumiCode-0.2.2-x64.exe
+sha512: xd5jW/67GfK+YivfGDqpORbbYFV8MMFDgvCKI0qZ/EInfd/UEwAmqYVksJQO37VkDkNYF+Fl8X+6IHvY/YY6sw==
+releaseDate: '2026-12-26T18:20:32.000Z'
+releaseNotes: "LumiCode v0.2.2：新增 Windows 与 Android 双端应用内安全自动更新、Codex 合体模型强度篮子、瘦身单列模型列表、84px 极简单条悬浮窗及窄窗零挤叠优化。"
