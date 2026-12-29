@@ -1,9 +1,9 @@
-version: 0.2.3
+version: 0.2.4
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.3/LumiCode-0.2.3-x64.exe
-    sha512: /LSlsYLXDjfSs+9NUSrOohl0Rz0E9sYf1uiLOPA3oNHae9CU5vw10utU8amwEsAMKN8dcZMKgbas3SWqsLR5Vw==
-    size: 243325583
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.3/LumiCode-0.2.3-x64.exe
-sha512: /LSlsYLXDjfSs+9NUSrOohl0Rz0E9sYf1uiLOPA3oNHae9CU5vw10utU8amwEsAMKN8dcZMKgbas3SWqsLR5Vw==
-releaseDate: '2026-12-29T13:49:44.016Z'
-releaseNotes: "LumiCode v0.2.3（方案 A）：84px 小窗「只看等我的」待办调度器、粘贴即行动快捷胶囊、跨模型规矩（目录/项目/全局三层全厂商注入）及一键跨模型独立复核。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.4/LumiCode-0.2.4-x64.exe
+    sha512: mLhv2lDMmzYVcH17MhvnVkUdtSGz+Y1jO7FHZWAUtWPuvb4X2sO3TqhwtPT2gOD88i3H/kBTEnmihYrLQOY0KQ==
+    size: 243381480
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.4/LumiCode-0.2.4-x64.exe
+sha512: mLhv2lDMmzYVcH17MhvnVkUdtSGz+Y1jO7FHZWAUtWPuvb4X2sO3TqhwtPT2gOD88i3H/kBTEnmihYrLQOY0KQ==
+releaseDate: '2026-12-29T15:34:27.516Z'
+releaseNotes: "LumiCode v0.2.4：超醒目全局更新浮卡与侧栏实时进度条、全新 4 步液态玻璃新用户引导（支持四套主题实时选卡与设置重放）、默认界面语言改为简体中文。"
