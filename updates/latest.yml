@@ -1,9 +1,9 @@
-version: 0.2.2
+version: 0.2.3
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.2/LumiCode-0.2.2-x64.exe
-    sha512: xd5jW/67GfK+YivfGDqpORbbYFV8MMFDgvCKI0qZ/EInfd/UEwAmqYVksJQO37VkDkNYF+Fl8X+6IHvY/YY6sw==
-    size: 243347757
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.2/LumiCode-0.2.2-x64.exe
-sha512: xd5jW/67GfK+YivfGDqpORbbYFV8MMFDgvCKI0qZ/EInfd/UEwAmqYVksJQO37VkDkNYF+Fl8X+6IHvY/YY6sw==
-releaseDate: '2026-12-26T18:20:32.000Z'
-releaseNotes: "LumiCode v0.2.2：新增 Windows 与 Android 双端应用内安全自动更新、Codex 合体模型强度篮子、瘦身单列模型列表、84px 极简单条悬浮窗及窄窗零挤叠优化。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.3/LumiCode-0.2.3-x64.exe
+    sha512: /LSlsYLXDjfSs+9NUSrOohl0Rz0E9sYf1uiLOPA3oNHae9CU5vw10utU8amwEsAMKN8dcZMKgbas3SWqsLR5Vw==
+    size: 243325583
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.3/LumiCode-0.2.3-x64.exe
+sha512: /LSlsYLXDjfSs+9NUSrOohl0Rz0E9sYf1uiLOPA3oNHae9CU5vw10utU8amwEsAMKN8dcZMKgbas3SWqsLR5Vw==
+releaseDate: '2026-12-29T13:49:44.016Z'
+releaseNotes: "LumiCode v0.2.3（方案 A）：84px 小窗「只看等我的」待办调度器、粘贴即行动快捷胶囊、跨模型规矩（目录/项目/全局三层全厂商注入）及一键跨模型独立复核。"
