@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="b" x2=".62" y2="1">
+      <stop stop-color="#7ae2f6"/>
+      <stop offset=".56" stop-color="#3588df"/>
+      <stop offset="1" stop-color="#8266da"/>
+    </linearGradient>
+    <linearGradient id="g" x2=".1" y2="1">
+      <stop stop-color="white" stop-opacity=".66"/>
+      <stop offset=".55" stop-color="white" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#7ae2f6" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="f" x2=".3" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#e7faff"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="16" fill="url(#b)" stroke="#2656ac" stroke-opacity=".55"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="none" stroke="url(#g)" stroke-width="2"/>
+  <path fill="white" opacity=".12" d="M3 33V17Q3 3 17 3H47Q58 3 60 14Q45 28 3 33Z"/>
+  <g fill="url(#f)">
+  <path id="h" d="M14 12Q14 25 25 32L19 35L26 45Q10 38 10 26L14 29Q10 21 14 12Z"/>
+  <use href="#h" transform="translate(64) scale(-1 1)"/>
+  <path d="M32 11Q35 28 46 32Q35 36 32 54Q29 36 18 32Q29 28 32 11Z"/>
+  <path fill="#a3eaff" d="M32 11V32H18Q29 28 32 11M32 54V32H46Q35 36 32 54"/>
+  <path fill="#c1d5ff" d="M10 26L19 35L26 45Q10 38 10 26M54 26L45 35L38 45Q54 38 54 26"/>
+  </g>
+</svg>

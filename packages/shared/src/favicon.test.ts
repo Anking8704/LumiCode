@@ -1,0 +1,24 @@
+import { describe, expect, it } from "@effect/vitest";
+
+import { faviconUrlForOrigin, toolActivityFaviconUrl } from "./favicon.ts";
+
+describe("faviconUrlForOrigin", () => {
+  it("never points at a third-party favicon service", () => {
+    expect(faviconUrlForOrigin("https://github.com:8443/example/repo?private=query", 64)).toBe(
+      null,
+    );
+    expect(faviconUrlForOrigin("https://example.com/", 32)).toBe(null);
+    expect(faviconUrlForOrigin("not a url")).toBe(null);
+  });
+});
+
+describe("toolActivityFaviconUrl", () => {
+  it("uses the page origin instead of a third-party favicon service", () => {
+    expect(toolActivityFaviconUrl({ pageUrl: "https://example.com/docs/page?q=1" }, "light")).toBe(
+      "https://example.com/favicon.ico",
+    );
+    expect(toolActivityFaviconUrl({ pageUrl: "http://localhost:5173/app" }, "light")).toBe(
+      "http://localhost:5173/favicon.ico",
+    );
+  });
+});
