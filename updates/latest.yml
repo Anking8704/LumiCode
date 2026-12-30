@@ -1,9 +1,9 @@
-version: 0.2.4
+version: 0.2.5
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.4/LumiCode-0.2.4-x64.exe
-    sha512: mLhv2lDMmzYVcH17MhvnVkUdtSGz+Y1jO7FHZWAUtWPuvb4X2sO3TqhwtPT2gOD88i3H/kBTEnmihYrLQOY0KQ==
-    size: 243381480
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.4/LumiCode-0.2.4-x64.exe
-sha512: mLhv2lDMmzYVcH17MhvnVkUdtSGz+Y1jO7FHZWAUtWPuvb4X2sO3TqhwtPT2gOD88i3H/kBTEnmihYrLQOY0KQ==
-releaseDate: '2026-12-29T15:34:27.516Z'
-releaseNotes: "LumiCode v0.2.4：超醒目全局更新浮卡与侧栏实时进度条、全新 4 步液态玻璃新用户引导（支持四套主题实时选卡与设置重放）、默认界面语言改为简体中文。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.5/LumiCode-0.2.5-x64.exe
+    sha512: BfDzR5YooxMPyKPhArfOCWovF7+19LvcUijVRhgXuXayhPQmA0ULn64/jwaRUAjt9tuVDbbaiJurRV6XrGOx0g==
+    size: 243402657
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.5/LumiCode-0.2.5-x64.exe
+sha512: BfDzR5YooxMPyKPhArfOCWovF7+19LvcUijVRhgXuXayhPQmA0ULn64/jwaRUAjt9tuVDbbaiJurRV6XrGOx0g==
+releaseDate: '2026-12-30T16:47:23.045Z'
+releaseNotes: "LumiCode v0.2.5：全面防卡死治理（服务商更新超时/失速保护与随时取消、Codex 闸门防死锁、ACP 认证超时）、内置 8 大国产服务商一键接入（含 DeepSeek Harness 与 WorkBuddy 本机自动探测）及 ACP 更新检测、移植 19+ 项上游 Windows 慢盘不卡顿/SQLite 自动恢复/流式渲染与原生通知优化。"
