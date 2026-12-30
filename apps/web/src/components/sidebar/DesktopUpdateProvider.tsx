@@ -1,5 +1,4 @@
 import { withDeadline, refreshDeadline } from "~/lib/operationDeadline";
-import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
@@ -19,7 +18,6 @@ import {
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "../desktopUpdate.logic";
-import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { UpdateEverythingDialog, useUpdateWillInterruptTasks } from "./UpdateEverythingDialog";
 import { useUpdateEverythingRun } from "./updateEverythingRun";
 import { type ReportLocalUpdateError, useUpdateEverything } from "./useUpdateEverything";
@@ -111,9 +109,7 @@ function useUpdateControl() {
   // The desktop updates this machine, whose policy the primary environment reports.
   const updatesDenial = managedUpdatesDenial(usePrimaryManagedPolicy(), messages);
   const [isActionPending, setIsActionPending] = useState(false);
-  const [providerCheck, setProviderCheck] = useState<"button" | "dialog" | null>(null);
-  const isCheckingProviders = providerCheck === "button";
-  const [isConfirmingEverything, setIsConfirmingEverything] = useState(false);
+  const [isReviewingServers, setIsReviewingServers] = useState(false);
 
   const localOffer = updatesDenial ? null : getDesktopUpdateOffer(state, messages);
   const action =
@@ -124,10 +120,8 @@ function useUpdateControl() {
   const everything = useUpdateEverything(
     localUpdateVersion,
     undefined,
-    isConfirmingEverything && action === "download",
+    isReviewingServers && action === "download",
   );
-  const checkProviderUpdates = useCheckProviderUpdates();
-  const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   const interruptsTasks = useUpdateWillInterruptTasks(
     action === "install"
       ? everything.machines
@@ -135,42 +129,14 @@ function useUpdateControl() {
           .map((machine) => machine.environmentId)
       : [],
   );
-  const runsEverything = everything.hasUpdates && !isDownloading;
-  // A local update alone still confirms through the dialog when it would leave servers behind.
-  const confirmsEverything =
-    runsEverything ||
-    (localUpdateVersion !== null &&
-      !isDownloading &&
-      everything.rows.some((row) => row.skipped !== null));
+  const hasServerUpdates = everything.hasUpdates && !isDownloading;
   const run = useUpdateEverythingRun();
   const isInteractionDisabled =
     isDownloading ||
     isActionPending ||
     run !== null ||
-    isConfirmingEverything ||
-    isCheckingProviders ||
+    isReviewingServers ||
     state?.status === "checking";
-  const handleAction = () => {
-    const bridge = window.desktopBridge;
-    if (isInteractionDisabled) return;
-
-    if (confirmsEverything) {
-      setIsConfirmingEverything(true);
-      // Machines that still cache an older latest version add their rows while the dialog is open.
-      setProviderCheck("dialog");
-      // With no app update on offer, a newer build found now adds this app's row too.
-      const appCheck =
-        bridge && action === "none" && canCheckForUpdate(state)
-          ? withDeadline(bridge.checkForUpdate(), refreshDeadline())
-          : undefined;
-      void Promise.allSettled([appCheck, checkProviderUpdates({ quiet: true })]).then(() =>
-        setProviderCheck(null),
-      );
-      return;
-    }
-
-    handleLocalAction();
-  };
 
   const handleLocalAction = () => {
     const bridge = window.desktopBridge;
@@ -194,7 +160,7 @@ function useUpdateControl() {
       return;
     }
 
-    const appCheck = withDeadline(bridge.checkForUpdate(), refreshDeadline())
+    void withDeadline(bridge.checkForUpdate(), refreshDeadline())
       .then((result) => {
         if (result.checked) return;
         toastManager.add(
@@ -216,16 +182,28 @@ function useUpdateControl() {
             description: thrownErrorMessage(error, messages) ?? gt`Update check failed.`,
           }),
         );
-      });
-    setProviderCheck("button");
-    const providersChecked = checkProviderUpdates().finally(() => setProviderCheck(null));
-    void Promise.allSettled([appCheck, providersChecked]).then(() => setIsActionPending(false));
+      })
+      .finally(() => setIsActionPending(false));
+  };
+
+  const handleAction = () => {
+    if (isInteractionDisabled) return;
+    if (!hasServerUpdates) {
+      handleLocalAction();
+      return;
+    }
+    setIsReviewingServers(true);
+    // A newer build found while reviewing servers adds this app to the same plan.
+    const bridge = window.desktopBridge;
+    if (bridge && !updatesDenial && action === "none" && canCheckForUpdate(state)) {
+      void settlePromise(() => withDeadline(bridge.checkForUpdate(), refreshDeadline()));
+    }
   };
 
   const runEverything = async () => {
     if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
-    setIsConfirmingEverything(false);
+    setIsReviewingServers(false);
     setIsActionPending(true);
     const result = await settlePromise(() =>
       everything.run({
@@ -247,7 +225,7 @@ function useUpdateControl() {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Could not update everything`,
+          title: gt`Update failed`,
           description: thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
         }),
       );
@@ -259,11 +237,10 @@ function useUpdateControl() {
     state?.status === "manual" && !updatesDenial ? state.availableVersion : null;
   const confirmDialog = (
     <UpdateEverythingDialog
-      open={isConfirmingEverything}
-      onOpenChange={setIsConfirmingEverything}
+      open={isReviewingServers}
+      onOpenChange={setIsReviewingServers}
       version={everything.version}
       serversOnly={localUpdateVersion === null}
-      providerCount={everything.providerCount}
       rows={everything.rows}
       notes={
         manualVersion
@@ -271,7 +248,7 @@ function useUpdateControl() {
           : []
       }
       restarts={everything.restarts}
-      checking={providerCheck === "dialog"}
+      checking={state?.status === "checking"}
       onConfirm={() => void runEverything()}
     />
   );
@@ -282,15 +259,12 @@ function useUpdateControl() {
       state,
       action,
       updatesDenial,
-      providerCheckFailed,
-      isCheckingProviders,
       manualVersion,
       localOffer,
       localUpdateVersion,
       run,
       everything,
-      runsEverything,
-      confirmsEverything,
+      hasServerUpdates,
       isDownloading,
       isInteractionDisabled,
       handleAction,

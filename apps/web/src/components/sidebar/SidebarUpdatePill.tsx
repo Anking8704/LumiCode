@@ -81,18 +81,18 @@ function openSidebarUpdateReleaseNotesPopoverOnForwardTab(
 
 function resolveSidebarUpdatePresentation({
   action,
-  showsEverything,
+  hasServerUpdates,
   run,
   isDownloading,
   showCheckIcon,
 }: {
   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
-  readonly showsEverything: boolean;
+  readonly hasServerUpdates: boolean;
   readonly run: UpdateEverythingRun | null;
   readonly isDownloading: boolean;
   readonly showCheckIcon: boolean;
 }) {
-  const showUpdateDetails = action !== "none" || showsEverything || run !== null || isDownloading;
+  const showUpdateDetails = action !== "none" || hasServerUpdates || run !== null || isDownloading;
   const iconStatus: DesktopUpdateStatusIconState = showCheckIcon
     ? "checking"
     : isDownloading
@@ -101,7 +101,7 @@ function resolveSidebarUpdatePresentation({
         ? run.localVersion !== null && action === "install"
           ? "downloaded"
           : "everything"
-        : showsEverything
+        : hasServerUpdates
           ? "everything"
           : action === "install"
             ? "downloaded"
@@ -195,15 +195,12 @@ function SidebarUpdateControl({
   state,
   action,
   updatesDenial,
-  providerCheckFailed,
-  isCheckingProviders,
   manualVersion,
   localOffer,
   localUpdateVersion,
   run,
   everything,
-  runsEverything,
-  confirmsEverything,
+  hasServerUpdates,
   isDownloading,
   isInteractionDisabled: busy,
   handleAction,
@@ -238,12 +235,12 @@ function SidebarUpdateControl({
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
     isAnimationLatched: isCheckAnimationLatched,
-    isChecking: updateStatus === "checking" || isCheckingProviders,
+    isChecking: updateStatus === "checking",
     prefersReducedMotion,
   });
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
     action,
-    showsEverything: runsEverything,
+    hasServerUpdates,
     run,
     isDownloading,
     showCheckIcon,
@@ -252,7 +249,7 @@ function SidebarUpdateControl({
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
       : null;
-  const tooltip = runsEverything
+  const tooltip = hasServerUpdates
     ? everything.summary
     : showUpdateDetails
       ? state
@@ -263,7 +260,7 @@ function SidebarUpdateControl({
         : (idleTooltip?.title ?? gt`Check for updates`);
   const disabled = showCheckIcon
     ? true
-    : runsEverything
+    : hasServerUpdates
       ? false
       : showUpdateDetails
         ? isDesktopUpdateButtonDisabled(state)
@@ -285,7 +282,7 @@ function SidebarUpdateControl({
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(
       shouldContinueDesktopUpdateCheckAnimation({
-        isChecking: updateStatus === "checking" || isCheckingProviders,
+        isChecking: updateStatus === "checking",
         prefersReducedMotion,
       }),
     );
@@ -294,13 +291,13 @@ function SidebarUpdateControl({
   const canRetryUpdateCheck =
     isElectron &&
     state?.enabled === true &&
-    (state.status === "error" || providerCheckFailed) &&
+    state.status === "error" &&
     getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
 
   const retryCheck = canRetryUpdateCheck && !showCheckIcon && !showUpdateDetails;
   const cardStatus =
-    localOffer?.status ?? (retryCheck ? "error" : runsEverything ? "everything" : null);
-  const cardLabel = localOffer?.label ?? (runsEverything ? gt`Review updates` : gt`Retry`);
+    localOffer?.status ?? (retryCheck ? "error" : hasServerUpdates ? "everything" : null);
+  const cardLabel = localOffer?.label ?? (hasServerUpdates ? gt`Review updates` : gt`Retry`);
   let control: ReactNode = null;
   if (canRetryUpdateCheck || showUpdateDetails || showCheckIcon) {
     const statusIcon = (
@@ -340,7 +337,6 @@ function SidebarUpdateControl({
                     saveUpdateEverythingResult({
                       localVersion: localUpdateVersion,
                       updatedServers: 0,
-                      updatedProviders: 0,
                       failures: [],
                       restarting: [],
                     });
@@ -358,7 +354,7 @@ function SidebarUpdateControl({
         <button
           type="button"
           aria-label={
-            localOffer && !runsEverything
+            localOffer && !hasServerUpdates
               ? undefined
               : idleTooltip?.detail
                 ? gt`${{ tooltip }}: ${{ detail: idleTooltip.detail }}`
@@ -388,7 +384,7 @@ function SidebarUpdateControl({
           )}
           onClick={() => {
             if (isInteractionDisabled) return;
-            if (action === "none" && !confirmsEverything && !prefersReducedMotion) {
+            if (action === "none" && !hasServerUpdates && !prefersReducedMotion) {
               setIsCheckAnimationLatched(true);
               setCheckAnimationKey((key) => key + 1);
             }

@@ -1,16 +1,14 @@
 # Updating T3 Code
 
-T3 Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
+LumiCode clients and servers can run on different machines and must share a compatible orchestration protocol. Use the sidebar to update the desktop app and connected servers. Manage [provider updates](#update-providers) separately in **Settings → Providers**.
 
-## Update everything at once
+## Update the desktop app and servers
 
 The desktop app and servers running as a T3 Code background service download updates for their current track in advance. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day.
 
-Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
+Use **Settings → About → Check for Updates** to check the desktop app. When only the app needs an update, use the sidebar or the desktop notification to download it or restart and install it. If a restart would interrupt running tasks, the app asks for confirmation.
 
-- Hover to preview what will update; click while running to view per-machine progress or retry failures.
-- Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
-- Choose **Later** on the desktop restart countdown to restart when ready.
+When connected servers can update too, review the machines in the confirmation dialog. It lists skipped machines and shows how many running threads will be interrupted. Click the sidebar progress indicator to check each machine or retry failures. Choose **Later** during the desktop restart countdown to postpone the restart.
 
 ## Switch between Stable and Nightly
 
@@ -40,7 +38,7 @@ Each server checks npm/Homebrew/pnpm using its own local registry and proxy sett
 
 ## Update providers
 
-Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
+Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Follow progress in the sidebar and cancel pending updates there or in provider settings. Running chats keep using their current CLI until they end. New sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
 
 Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
 

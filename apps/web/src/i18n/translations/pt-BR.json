@@ -21967,7 +21967,6 @@
   "bf51e139bf7b5f36": "Não foi possível baixar a atualização",
   "f2b9f0ec0a0cdd88": "Não foi possível iniciar o download da atualização",
   "090e7070ddac5217": "Verificando atualizações…",
-  "8c7ca771b5379228": "Não foi possível atualizar tudo",
   "ecdc3ccb9962ca52": [
     "Atualize o LumiCode manualmente para a versão ",
     ["version"],
@@ -22018,16 +22017,6 @@
       {
         "one": ["Atualizar ", ["count"], " máquina?"],
         "other": ["Atualizar ", ["count"], " máquinas?"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " atualização de provedor"],
-        "other": [["count"], " atualizações de provedores"]
       }
     ]
   ],
@@ -22091,8 +22080,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "Provedores",
-  "f4baf8deafbb227d": "Ignorado",
   "f938bb483eb3d189": "reinicia por último",
   "4a537961b4c9ed6d": "não conectado",
   "b65827a0bb2842d9": "precisa de atualização manual",
@@ -22155,7 +22142,6 @@
   "ec53e7669c2028c5": ["Baixando ", ["percent"], "%"],
   "fc0c7383f68acc25": ["Falha ao atualizar para o LumiCode v", ["version"]],
   "ad034b5017a756fd": [["machine"], " falhou"],
-  "dc8379827614781d": "atualizando provedores",
   "702991d004304b1c": "aguardando",
   "ff69810de5340bfb": "concluído",
   "165a1c9ccc2ccb64": "falhou",
@@ -22169,47 +22155,6 @@
         "other": [["machines"], " ainda estão reiniciando."]
       }
     ]
-  ],
-  "510fc278326d3020": [
-    "Atualizar este app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " servidor"],
-        "other": [["servers"], " servidores"]
-      }
-    ],
-    " e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "Este app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " servidor"],
-        "other": [["servers"], " servidores"]
-      }
-    ],
-    " e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ],
-    " atualizados"
   ],
   "5a23363fdeebac94": [
     "Atualizar este app e ",
@@ -22230,69 +22175,6 @@
       {
         "one": [["servers"], " servidor"],
         "other": [["servers"], " servidores"]
-      }
-    ],
-    " atualizados"
-  ],
-  "b522a0f7e58274df": [
-    "Atualizar este app e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "Este app e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ],
-    " atualizados"
-  ],
-  "169f5097f7df38bc": [
-    "Atualizar ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " servidor"],
-        "other": [["servers"], " servidores"]
-      }
-    ],
-    " e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " servidor"],
-        "other": [["servers"], " servidores"]
-      }
-    ],
-    " e ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
       }
     ],
     " atualizados"
@@ -22320,47 +22202,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "Atualizar ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ],
-    " em ",
-    [
-      "machines",
-      "plural",
-      {
-        "one": [["machines"], " máquina"],
-        "other": [["machines"], " máquinas"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "Atualizar ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor"],
-        "other": [["providers"], " provedores"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provedor atualizado"],
-        "other": [["providers"], " provedores atualizados"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["Atualizar ", ["items"]],
   "e419a0d544b3220c": "Não foi possível iniciar a atualização",
   "ef55990f7990c126": [["machine"], ": ", ["failure"]],
@@ -22373,7 +22214,6 @@
     ["version"],
     " novamente pelo botão de atualização."
   ],
-  "9e415f0ae5ad30e1": "Atualização do provedor interrompida",
   "aed147971ae54e39": "Falha ao copiar",
   "6f1987ad33d55517": ["Saturação e brilho de ", ["label"]],
   "7370efcc114209eb": ["Saturação de ", ["label"]],

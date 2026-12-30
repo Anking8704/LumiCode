@@ -3,13 +3,11 @@ import {
   managedUpdatesDenial,
 } from "@t3tools/client-runtime/contract-labels";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
-import {
-  type DesktopUpdateChannel,
-  type EnvironmentId,
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
-  type ServerConfig,
-  type ServerSelfUpdateCapability,
+import type {
+  DesktopUpdateChannel,
+  EnvironmentId,
+  ServerConfig,
+  ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
 import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -22,10 +20,6 @@ import {
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
-import {
-  countUpdatedProviders,
-  type ProviderUpdateRunOutcome,
-} from "../ProviderUpdateLaunchNotification.logic";
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 
 export interface UpdateEverythingMachine {
@@ -465,54 +459,26 @@ function trackSwitchMove(
   return { selfUpdate };
 }
 
-export interface UpdateEverythingSteps<Providers, Servers> {
-  readonly prepareLocal: () => Promise<string | null>;
-  readonly updateProviders: () => Promise<Providers>;
-  readonly stageServers?: () => ReadonlyMap<EnvironmentId, Promise<unknown>>;
-  readonly updateServers: (
-    staged: ReadonlyMap<EnvironmentId, Promise<unknown>>,
-  ) => Promise<Servers>;
-}
-
-/** Providers finish before server restarts. Keep the prepared desktop version through
+/** Start server updates alongside the download and keep the prepared desktop version through
  * server handoff so a later poll cannot substitute another build during the countdown. */
-export async function runUpdateEverything<Providers, Servers>(
-  steps: UpdateEverythingSteps<Providers, Servers>,
-): Promise<{
-  readonly localVersion: string | null;
-  readonly providers: Providers;
-  readonly servers: Servers;
-}> {
-  const staged = new Map(
-    Array.from(steps.stageServers?.() ?? [], ([id, stage]) => [id, stage.catch(() => undefined)]),
-  );
-  const [localVersion, remote] = await Promise.all([
-    steps.prepareLocal(),
-    steps
-      .updateProviders()
-      .then(async (providers) => ({ providers, servers: await steps.updateServers(staged) })),
-  ]);
-  return { localVersion, ...remote };
+export async function runUpdateEverything<Servers>(steps: {
+  readonly prepareLocal: () => Promise<string | null>;
+  readonly updateServers: () => Promise<Servers>;
+}) {
+  const [localVersion, servers] = await Promise.all([steps.prepareLocal(), steps.updateServers()]);
+  return { localVersion, servers };
 }
 
-export type UpdateRunMachineStatus =
-  | "providers"
-  | "waiting"
-  | "downloading"
-  | "restarting"
-  | "done"
-  | "failed";
+export type UpdateRunMachineStatus = "waiting" | "downloading" | "restarting" | "done" | "failed";
 
 export interface UpdateRunMachine {
   readonly environmentId: EnvironmentId;
   readonly label: string;
-  readonly updatesProviders: boolean;
   readonly server: ServerUpdateTarget | null;
   readonly handedOffVersion: string | null;
   readonly startedAt: number;
   readonly result: "done" | "failed" | null;
   readonly failure: string | null;
-  readonly providerFailure: string | null;
 }
 
 export interface UpdateEverythingRun {
@@ -520,45 +486,17 @@ export interface UpdateEverythingRun {
   readonly trackSwitch?: boolean;
   readonly cancel?: () => void;
   readonly localVersion: string | null;
-  readonly phase: "providers" | "servers" | "countdown" | "installing";
+  readonly phase: "servers" | "countdown" | "installing";
   readonly restartAt: number | null;
   readonly machines: ReadonlyArray<UpdateRunMachine>;
 }
 
-export function machineProviderFailure(
-  outcomes: readonly ProviderUpdateRunOutcome[],
-  resolve: MessageResolver = mSource,
-): string | null {
-  const failed = outcomes.find((outcome) => outcome.status === "failed");
-  if (failed) return failed.line;
-  return outcomes.some((outcome) => outcome.status === "interrupted")
-    ? resolve(msg("Provider update interrupted"))
-    : null;
-}
-
-export function finishMachineProviders(
-  machine: UpdateRunMachine,
-  failure: string | null,
-): UpdateRunMachine {
-  if (machine.server !== null) {
-    return { ...machine, updatesProviders: false, providerFailure: failure };
-  }
-  return {
-    ...machine,
-    updatesProviders: false,
-    result: failure === null ? "done" : "failed",
-    failure,
-  };
-}
-
 export function resolveUpdateRunMachineStatus(
   machine: UpdateRunMachine,
-  phase: UpdateEverythingRun["phase"],
   serverState: ServerUpdateState,
 ): UpdateRunMachineStatus {
   if (machine.result !== null) return machine.result;
   if (machine.handedOffVersion !== null) return "restarting";
-  if (phase === "providers" && machine.updatesProviders) return "providers";
   if (machine.server !== null && serverState.status === "running") {
     return serverState.stage === "resuming" ? "restarting" : "downloading";
   }
@@ -714,7 +652,6 @@ export function describeUpdateCapsule(
 
 /** `msg()` strings: resolve them with `m` or `useMessages()` where they show. */
 export const RUN_STATUS_LABELS: Record<UpdateRunMachineStatus, string> = {
-  providers: msg("updating providers"),
   waiting: msg("waiting"),
   downloading: msg("downloading"),
   restarting: msg("restarting"),
@@ -725,7 +662,6 @@ export const RUN_STATUS_LABELS: Record<UpdateRunMachineStatus, string> = {
 export interface UpdateEverythingResult {
   readonly localVersion: string | null;
   readonly updatedServers: number;
-  readonly updatedProviders: number;
   readonly failures: ReadonlyArray<string>;
   readonly restarting: ReadonlyArray<string>;
 }
@@ -738,21 +674,18 @@ export function collectUpdateEverythingResult(
       readonly label: string;
       readonly outcome: ServerUpdateOutcome;
     }>;
-    readonly providers: ReadonlyArray<ProviderUpdateRunOutcome>;
   },
   m: M,
 ): UpdateEverythingResult {
   return {
     localVersion: input.localVersion,
     updatedServers: input.servers.filter(({ outcome }) => outcome.status === "updated").length,
-    updatedProviders: countUpdatedProviders(input.providers),
     restarting: [],
     failures: [
       ...input.localFailures.map((failure) => m(msg`This app: ${{ failure }}`)),
       ...input.servers.flatMap(({ label, outcome }) =>
         outcome.status === "failed" ? [`${label}: ${outcome.message}`] : [],
       ),
-      ...input.providers.flatMap((outcome) => (outcome.status === "failed" ? [outcome.line] : [])),
     ],
   };
 }
@@ -771,7 +704,6 @@ export function getUpdateEverythingToastView(
     {
       app: result.localVersion !== null && result.localVersion === appVersion,
       servers: result.updatedServers,
-      providers: result.updatedProviders,
     },
     m,
   );
@@ -815,11 +747,6 @@ export interface UpdateEverythingPlan {
   readonly servers: ReadonlyArray<
     Pick<ServerUpdateTarget, "environmentId" | "serverLabel" | "selfUpdate" | "targetVersion">
   >;
-  readonly providerMachines: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-    readonly candidates: ReadonlyArray<{ readonly driver: ProviderDriverKind }>;
-  }>;
   readonly skipped: ReadonlyArray<SkippedMachine>;
 }
 
@@ -828,55 +755,18 @@ export interface UpdateEverythingRow {
   readonly label: string;
   readonly app: "this-app" | "server" | "desktop-app" | null;
   readonly skipped: string | null;
-  readonly providers: ReadonlyArray<string>;
 }
 
-/** "Update this app, 2 servers, and 3 providers" as one sentence per combination; null when nothing. */
 function updateTargetsSentence(
   verb: "update" | "updated",
   targets: {
     readonly app: boolean;
     readonly servers: number;
-    readonly providers: number;
-    readonly providerMachines?: number;
   },
   resolve: MessageResolver,
 ): string | null {
-  const { app, servers, providers } = targets;
+  const { app, servers } = targets;
   const update = verb === "update";
-  if (app && servers > 0 && providers > 0) {
-    return update
-      ? resolve(
-          msg`Update this app, ${plural(
-            { servers },
-            {
-              one: part`${{ servers }} server`,
-              other: part`${{ servers }} servers`,
-            },
-          )}, and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`Updated this app, ${plural(
-            { servers },
-            {
-              one: part`${{ servers }} server`,
-              other: part`${{ servers }} servers`,
-            },
-          )}, and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        );
-  }
   if (app && servers > 0) {
     return update
       ? resolve(
@@ -894,60 +784,6 @@ function updateTargetsSentence(
             {
               one: part`${{ servers }} server`,
               other: part`${{ servers }} servers`,
-            },
-          )}`,
-        );
-  }
-  if (app && providers > 0) {
-    return update
-      ? resolve(
-          msg`Update this app and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`Updated this app and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        );
-  }
-  if (servers > 0 && providers > 0) {
-    return update
-      ? resolve(
-          msg`Update ${plural(
-            { servers },
-            {
-              one: part`${{ servers }} server`,
-              other: part`${{ servers }} servers`,
-            },
-          )} and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`Updated ${plural(
-            { servers },
-            {
-              one: part`${{ servers }} server`,
-              other: part`${{ servers }} servers`,
-            },
-          )} and ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
             },
           )}`,
         );
@@ -974,107 +810,45 @@ function updateTargetsSentence(
           )}`,
         );
   }
-  if (providers > 0) {
-    const machines = targets.providerMachines ?? 0;
-    if (update && machines > 1) {
-      return resolve(
-        msg`Update ${plural(
-          { providers },
-          {
-            one: part`${{ providers }} provider`,
-            other: part`${{ providers }} providers`,
-          },
-        )} on ${plural(
-          { machines },
-          {
-            one: part`${{ machines }} machine`,
-            other: part`${{ machines }} machines`,
-          },
-        )}`,
-      );
-    }
-    return update
-      ? resolve(
-          msg`Update ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        )
-      : resolve(
-          msg`Updated ${plural(
-            { providers },
-            {
-              one: part`${{ providers }} provider`,
-              other: part`${{ providers }} providers`,
-            },
-          )}`,
-        );
-  }
   return null;
 }
 
-/** One row per machine: this app's machines first, then servers, provider-only, and skipped. */
 export function describeUpdateEverything(
   plan: UpdateEverythingPlan,
   resolve: MessageResolver = mSource,
 ): {
   readonly summary: string;
   readonly version: string | null;
-  readonly providerCount: number;
   readonly rows: ReadonlyArray<UpdateEverythingRow>;
 } {
-  const rows = new Map<EnvironmentId | null, UpdateEverythingRow>();
-  const update = (
-    environmentId: EnvironmentId | null,
-    label: string,
-    change: Partial<UpdateEverythingRow>,
-  ) => {
-    const row = rows.get(environmentId) ?? {
-      environmentId,
-      label,
-      app: null,
-      skipped: null,
-      providers: [],
-    };
-    rows.set(environmentId, { ...row, ...change });
-  };
+  const rows: UpdateEverythingRow[] = [];
   if (plan.localVersion) {
-    if (plan.localMachines.length === 0) {
-      update(null, resolve(msg("This app")), { app: "this-app" });
-    }
-    for (const machine of plan.localMachines) {
-      update(machine.environmentId, machine.label, { app: "this-app" });
+    const local =
+      plan.localMachines.length > 0
+        ? plan.localMachines
+        : [{ environmentId: null, label: resolve(msg("This app")) }];
+    for (const { environmentId, label } of local) {
+      rows.push({ environmentId, label, app: "this-app", skipped: null });
     }
   }
   for (const server of plan.servers) {
-    update(server.environmentId, server.serverLabel, {
+    rows.push({
+      environmentId: server.environmentId,
+      label: server.serverLabel,
       app: server.selfUpdate === "desktop-managed" ? "desktop-app" : "server",
+      skipped: null,
     });
   }
-  const drivers = new Set<ProviderDriverKind>();
-  for (const machine of plan.providerMachines) {
-    const providers = machine.candidates.map(({ driver }) => {
-      drivers.add(driver);
-      return PROVIDER_DISPLAY_NAMES[driver] ?? driver;
-    });
-    update(machine.environmentId, machine.label, { providers });
-  }
-  for (const machine of plan.skipped) {
-    update(machine.environmentId, machine.label, { skipped: machine.reason });
+  for (const { environmentId, label, reason } of plan.skipped) {
+    rows.push({ environmentId, label, app: null, skipped: reason });
   }
 
-  const providerCount = drivers.size;
   const summary =
     updateTargetsSentence(
       "update",
       {
         app: Boolean(plan.localVersion),
         servers: plan.servers.length,
-        providers: providerCount,
-        providerMachines: plan.providerMachines.length,
       },
       resolve,
     ) ?? resolve(msg`Update ${{ items: "" }}`);
@@ -1085,7 +859,6 @@ export function describeUpdateEverything(
       plan.localVersion ??
       plan.servers.find((server) => server.selfUpdate !== "desktop-managed")?.targetVersion ??
       null,
-    providerCount,
-    rows: Array.from(rows.values()),
+    rows,
   };
 }

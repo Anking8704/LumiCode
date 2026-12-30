@@ -1,4 +1,12 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import {
+  type AuthSessionState,
+  type DesktopUpdateState,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -8,20 +16,23 @@ import { DesktopUpdateNotice, DesktopUpdateSlot } from "../DesktopUpdateNotice";
 import { AppSidebarLayout } from "../AppSidebarLayout";
 import { useMiniDialog } from "../chat/MiniCompanion";
 import { ensureLocalApi } from "../../localApi";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
+import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { AboutSettingsPanel } from "../settings/SettingsPanels";
 import { DesktopUpdateProvider } from "./DesktopUpdateProvider";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
-import type { UpdateEverythingRow } from "./updateEverything.logic";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     version: 0,
-    isElectron: true,
     update: null as DesktopUpdateState | null,
-    hasUpdates: false,
-    noticeVersion: "codex@1.0",
+    remote: null as "connected" | "disconnected" | null,
+    updateProvider: vi.fn(),
+    refreshProviders: vi.fn(),
+    updateServer: vi.fn(),
     interrupts: false,
-    rows: [] as ReadonlyArray<UpdateEverythingRow>,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -42,32 +53,109 @@ vi.mock("../../state/desktopUpdate", async (importOriginal) => ({
 }));
 vi.mock("../../env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../env")>()),
-  get isElectron() {
-    return mocks.isElectron;
-  },
+  isElectron: true,
 }));
 vi.mock(import("./UpdateEverythingDialog"), async (original) => ({
   ...(await original()),
   useUpdateWillInterruptTasks: () => mocks.interrupts,
 }));
-vi.mock("./useUpdateEverything", async () => {
+vi.mock(import("~/state/environments"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   return {
-    useUpdateEverything: () => {
+    ...(await original()),
+    useEnvironments: (() => {
       useSyncExternalStore(mocks.subscribe, () => mocks.version);
-      return {
-        hasUpdates: mocks.hasUpdates,
-        summary: "Update everything",
-        noticeVersion: mocks.noticeVersion,
-        version: null,
-        providerCount: 0,
-        rows: mocks.rows,
-        machines: [],
-        restarts: [],
-      };
-    },
+      return { environments: testEnvironments() };
+    }) as never,
+    useEnvironmentProviders: () => new Map([[localId, [antigravity]]]),
   };
 });
+vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
+  const actual = await original();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const session = Atom.make(
+    AsyncResult.success<AuthSessionState>({
+      authenticated: true,
+      scopes: ["providers:manage", "environment:maintain"],
+      auth: {
+        policy: "remote-reachable",
+        bootstrapMethods: ["one-time-token"],
+        sessionMethods: ["bearer-access-token"],
+        sessionCookieName: "t3_session",
+      },
+    }),
+  );
+  return {
+    ...actual,
+    createEnvironmentSessionAtoms: ((
+      ...args: Parameters<typeof actual.createEnvironmentSessionAtoms>
+    ) => ({
+      ...actual.createEnvironmentSessionAtoms(...args),
+      sessionStateAtom: () => session,
+    })) as typeof actual.createEnvironmentSessionAtoms,
+  };
+});
+vi.mock(import("~/state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: unknown) => {
+    if (command === serverEnvironment.updateProvider) return mocks.updateProvider;
+    if (command === serverEnvironment.refreshProviders) return mocks.refreshProviders;
+    if (command === serverEnvironment.updateServer) return mocks.updateServer;
+    return vi.fn();
+  }) as never,
+}));
+
+const localId = EnvironmentId.make("local");
+const checkedAt = "2026-12-01T00:00:00.000Z";
+const antigravity: ServerProvider = {
+  instanceId: ProviderInstanceId.make("antigravity"),
+  driver: ProviderDriverKind.make("antigravity"),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt,
+  models: [],
+  slashCommands: [],
+  skills: [],
+  versionAdvisory: {
+    status: "behind_latest",
+    currentVersion: "1.0.0",
+    latestVersion: "1.1.0",
+    updateCommand: "agy update",
+    canUpdate: true,
+    checkedAt,
+    message: "Update available.",
+  },
+};
+
+function testEnvironments() {
+  const local = {
+    environmentId: localId,
+    label: "Local",
+    entry: { enabled: true, target: { _tag: "PrimaryConnectionTarget" } },
+    connection: { phase: "connected", error: null },
+    serverConfig: null,
+  };
+  if (!mocks.remote) return [local];
+  return [
+    local,
+    {
+      environmentId: EnvironmentId.make("remote"),
+      label: "Remote box",
+      entry: { enabled: true, target: { _tag: "BearerConnectionTarget", connectionId: "remote" } },
+      connection: { phase: mocks.remote, error: null },
+      serverConfig: {
+        environment: {
+          serverVersion: "0.0.1",
+          capabilities: { serverSelfUpdate: "boot-service" },
+        },
+        settings: { continueThreadsAfterServerUpdate: false },
+      },
+    },
+  ];
+}
 
 function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
   return {
@@ -90,45 +178,46 @@ function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): Deskto
   };
 }
 
-function setup(
-  update: DesktopUpdateState | null,
-  {
-    isElectron = true,
-    hasUpdates = false,
-    rows = [],
-  }: {
-    isElectron?: boolean;
-    hasUpdates?: boolean;
-    rows?: ReadonlyArray<UpdateEverythingRow>;
-  } = {},
-) {
+function setup(update: DesktopUpdateState | null, remote: typeof mocks.remote = null) {
   localStorage.removeItem("lumicode:dismissed-updates");
   mocks.interrupts = false;
-  mocks.noticeVersion = "codex@1.0";
-  mocks.isElectron = isElectron;
+  mocks.remote = remote;
   mocks.update = update;
-  mocks.hasUpdates = hasUpdates;
-  mocks.rows = rows;
+  mocks.updateProvider.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  mocks.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  mocks.updateServer.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+}
+
+function expectNoProviderActivity() {
+  expect(mocks.updateProvider).not.toHaveBeenCalled();
+  expect(mocks.refreshProviders).not.toHaveBeenCalled();
 }
 
 describe("SidebarUpdatePill local update", () => {
-  it("displays progress and restarts an idle app in one click, pinned to the downloaded version", async () => {
+  it("downloads and restarts directly with a pending Antigravity update and only an offline remote", async () => {
     const state: DesktopUpdateState = {
       ...nightlyUpdate([]),
       channel: "latest",
       currentVersion: "0.2.2",
       availableVersion: "0.2.3",
-      status: "downloading",
-      downloadPercent: 46.8,
     };
+    const downloadUpdate = vi.fn(async () => ({ accepted: true, completed: true, state }));
     const installUpdate = vi.fn(async () => ({ accepted: true, completed: true, state }));
-    using _bridge = stubGlobal("desktopBridge", { installUpdate, onUpdateState: () => () => {} });
-    setup(state);
+    using _bridge = stubGlobal("desktopBridge", {
+      downloadUpdate,
+      installUpdate,
+      onUpdateState: () => () => {},
+    });
+    setup(state, "disconnected");
     await using screen = await render(
       <DesktopUpdateProvider>
         <SidebarUpdatePill />
       </DesktopUpdateProvider>,
     );
+    await userEvent.click(screen.getByRole("button", { name: "LumiCode 0.2.3 Download" }));
+    expect(downloadUpdate).toHaveBeenCalledOnce();
+    mocks.update = { ...state, status: "downloading", downloadPercent: 46.8 };
+    mocks.notify();
     const progress = screen.getByRole("button", { name: "LumiCode 0.2.3 Downloading 46%" });
     await expect.element(progress).toBeVisible();
     await expect.element(progress).toHaveAttribute("aria-disabled", "true");
@@ -143,12 +232,36 @@ describe("SidebarUpdatePill local update", () => {
     const restart = screen.getByRole("button", { name: "LumiCode 0.2.3 Restart and update" });
     await expect.element(restart).toBeVisible();
     await userEvent.click(restart);
-    expect(installUpdate).toHaveBeenCalledWith("0.2.3");
+    expect(installUpdate).toHaveBeenCalledExactlyOnceWith("0.2.3");
+    expect(page.getByRole("alertdialog").all()).toHaveLength(0);
+    expectNoProviderActivity();
+  });
+
+  it("keeps provider-only offers out of both software cards and checks only LumiCode from About", async () => {
+    const state: DesktopUpdateState = { ...stableUpdate(), status: "idle", availableVersion: null };
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(state);
+    await using screen = await render(
+      <DesktopUpdateProvider>
+        <SidebarUpdatePill />
+        <DesktopUpdateNotice slot={null} />
+        <AboutSettingsPanel />
+        <ProviderUpdatesAction />
+      </DesktopUpdateProvider>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Update all" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+    expectNoProviderActivity();
+    expect(
+      screen.container.querySelector("[data-sidebar-update], [data-desktop-update-notice]"),
+    ).toBeNull();
   });
 });
 
-describe("SidebarUpdatePill update everything", () => {
-  it("checks this app too when it has no update on offer", async () => {
+describe("SidebarUpdatePill server updates", () => {
+  it("checks this app and updates only the remote server even when Antigravity can update", async () => {
     const upToDate: DesktopUpdateState = {
       ...nightlyUpdate([]),
       status: "up-to-date",
@@ -156,37 +269,36 @@ describe("SidebarUpdatePill update everything", () => {
     };
     const checkForUpdate = vi.fn(async () => ({ checked: true, state: upToDate }));
     using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
-    setup(upToDate, { hasUpdates: true });
+    setup(upToDate, "connected");
     await using screen = await render(
       <DesktopUpdateProvider>
         <SidebarUpdatePill />
       </DesktopUpdateProvider>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    await userEvent.click(screen.getByRole("button", { name: "Update 1 server" }));
 
-    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await expect.element(page.getByText("Update 1 machine?")).toBeVisible();
+    await expect.element(page.getByRole("cell", { name: "Remote box" })).toBeVisible();
+    expect(page.getByRole("columnheader", { name: "Providers" }).all()).toHaveLength(0);
     expect(checkForUpdate).toHaveBeenCalledOnce();
+    await userEvent.click(page.getByRole("button", { name: "Update", exact: true }));
+    expect(mocks.updateServer).toHaveBeenCalledExactlyOnceWith(
+      { environmentId: "remote", input: { targetVersion: expect.any(String) } },
+      { signal: expect.any(AbortSignal) },
+    );
+    expectNoProviderActivity();
   });
 
   it("avoids an empty 0-machine table and disables Update when only skipped machines remain", async () => {
-    setup(null, {
-      hasUpdates: true,
-      rows: [
-        {
-          environmentId: null,
-          label: "Remote box",
-          app: null,
-          skipped: "not connected",
-          providers: [],
-        },
-      ],
-    });
+    setup(null, "connected");
     await using screen = await render(
       <DesktopUpdateProvider>
         <SidebarUpdatePill />
       </DesktopUpdateProvider>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    await userEvent.click(screen.getByRole("button", { name: "Update 1 server" }));
+    mocks.remote = "disconnected";
+    mocks.notify();
 
     await expect.element(page.getByText("Nothing to update")).toBeVisible();
     await expect.element(page.getByText("1 skipped")).toBeVisible();
@@ -195,7 +307,7 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
   });
 
-  it("still surfaces the update button for remote or provider updates when desktop updates are disabled", async () => {
+  it("still surfaces remote server updates when desktop updates are disabled", async () => {
     const disabled: DesktopUpdateState = {
       ...nightlyUpdate([]),
       enabled: false,
@@ -205,19 +317,20 @@ describe("SidebarUpdatePill update everything", () => {
     };
     const checkForUpdate = vi.fn(async () => ({ checked: false, state: disabled }));
     using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
-    setup(disabled, { isElectron: true, hasUpdates: true });
+    setup(disabled, "connected");
     await using screen = await render(
       <DesktopUpdateProvider>
         <SidebarUpdatePill />
       </DesktopUpdateProvider>,
     );
 
-    const button = screen.getByRole("button", { name: "Update everything" });
+    const button = screen.getByRole("button", { name: "Update 1 server" });
     await expect.element(button).toBeVisible();
     await userEvent.click(button);
 
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     expect(checkForUpdate).not.toHaveBeenCalled();
+    expectNoProviderActivity();
   });
 });
 
@@ -242,7 +355,7 @@ function UpdateSurfaces() {
 }
 
 describe("DesktopUpdateNotice", () => {
-  it("uses the same pending guard and installer as the sidebar and reports real progress", async () => {
+  it("downloads and restarts without updating Antigravity and shares progress with the sidebar", async () => {
     const state = stableUpdate();
     setup(state);
     const download = Promise.withResolvers<{
@@ -259,11 +372,12 @@ describe("DesktopUpdateNotice", () => {
     });
     await using screen = await render(<UpdateSurfaces />);
     await expect.element(screen.getByText("New version available · LumiCode v0.2.3")).toBeVisible();
-    await expect.element(screen.getByText("Faster thread switching")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Download now" }));
+    expect(downloadUpdate).toHaveBeenCalledOnce();
+    expectNoProviderActivity();
+    await expect.element(screen.getByText("Faster thread switching")).toBeVisible();
     const sidebar = screen.getByRole("button", { name: "LumiCode 0.2.3 Download" });
     await expect.element(sidebar).toHaveAttribute("aria-disabled", "true");
-    expect(downloadUpdate).toHaveBeenCalledOnce();
     mocks.update = { ...state, status: "downloading", downloadPercent: 46.8 };
     mocks.notify();
     await expect
@@ -290,6 +404,8 @@ describe("DesktopUpdateNotice", () => {
     await expect.element(screen.getByText("LumiCode v0.2.3 is ready")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Restart and update now" }));
     expect(installUpdate).toHaveBeenCalledExactlyOnceWith("0.2.3");
+    expect(page.getByRole("alertdialog").all()).toHaveLength(0);
+    expectNoProviderActivity();
   });
 
   it("remembers Later only for the dismissed stage and version, including after remounting", async () => {
@@ -377,18 +493,38 @@ describe("DesktopUpdateNotice", () => {
     }
   });
 
-  it("reminds again for a new provider version and opens a single multi-machine review", async () => {
-    setup(null, { hasUpdates: true });
-    await using screen = await render(<UpdateSurfaces />);
+  it("reviews and updates only LumiCode when the desktop and a server can update together", async () => {
+    setup(null, "connected");
+    const installUpdate = vi.fn();
+    using _bridge = stubGlobal("desktopBridge", { installUpdate, onUpdateState: () => () => {} });
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <UpdateSurfaces />
+      </AppAtomRegistryProvider>,
+    );
     const review = screen.getByRole("button", { name: "Review updates" });
     await userEvent.click(screen.getByRole("button", { name: "Later" }));
     await expect.element(review).not.toBeInTheDocument();
-    mocks.noticeVersion = "codex@1.1";
+    mocks.update = { ...stableUpdate(), status: "downloaded", downloadedVersion: "0.2.3" };
     mocks.notify();
-    await expect.element(review).toBeVisible();
-    await userEvent.click(review);
-    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Restart and update now" }));
+    await expect.element(page.getByText("Update 2 machines?")).toBeVisible();
+    await expect.element(page.getByRole("cell", { name: "Local" })).toBeVisible();
+    await expect.element(page.getByRole("cell", { name: "Remote box" })).toBeVisible();
+    expect(page.getByText("Antigravity").all()).toHaveLength(0);
     expect(page.getByRole("alertdialog").all()).toHaveLength(1);
+    await userEvent.click(page.getByRole("button", { name: "Update", exact: true }));
+    await expect.element(screen.getByRole("button", { name: /Restart in \d+s/ })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Later" }));
+    await expect
+      .element(screen.getByRole("button", { name: "Restart and update now" }))
+      .toBeEnabled();
+    expect(installUpdate).not.toHaveBeenCalled();
+    expect(mocks.updateServer).toHaveBeenCalledExactlyOnceWith(
+      { environmentId: "remote", input: { targetVersion: "0.2.3" } },
+      { signal: expect.any(AbortSignal) },
+    );
+    expectNoProviderActivity();
   });
 
   it("honors cancelling an installation that would interrupt tasks", async () => {

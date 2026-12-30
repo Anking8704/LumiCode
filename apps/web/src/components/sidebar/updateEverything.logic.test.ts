@@ -1,17 +1,11 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  type ServerSelfUpdateCapability,
-} from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, type ServerSelfUpdateCapability } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   collectChannelSwitchTargets,
   localSwitchBlockReason,
   collectServerUpdateTargets,
   describeUpdateCapsule,
-  finishMachineProviders,
-  machineProviderFailure,
   resolveUpdateRunMachineStatus,
   resolveFleetTargetVersion,
   resolveRestoredRetry,
@@ -280,20 +274,13 @@ describe("localSwitchBlockReason", () => {
 });
 
 describe("runUpdateEverything", () => {
-  it("still updates remote machines when the local download fails", async () => {
-    const calls: string[] = [];
-    const result = await runUpdateEverything({
-      prepareLocal: async () => null,
-      updateProviders: async () => {
-        calls.push("providers");
-      },
-      updateServers: async () => {
-        calls.push("servers");
-      },
-    });
-
-    expect(calls).toEqual(["providers", "servers"]);
-    expect(result.localVersion).toBeNull();
+  it("starts servers alongside the desktop download, even if the download fails", async () => {
+    const download = Promise.withResolvers<string | null>();
+    const updateServers = vi.fn(async () => ["remote"]);
+    const run = runUpdateEverything({ prepareLocal: () => download.promise, updateServers });
+    expect(updateServers).toHaveBeenCalledOnce();
+    download.resolve(null);
+    await expect(run).resolves.toEqual({ localVersion: null, servers: ["remote"] });
   });
 });
 
@@ -302,13 +289,11 @@ describe("resolveRestoredRetry", () => {
   const restored = (id: string): UpdateRunMachine => ({
     environmentId: EnvironmentId.make(id),
     label: id,
-    updatesProviders: false,
     server: null,
     handedOffVersion: "0.1.12",
     startedAt: 0,
     result: "failed",
     failure: "Not back after 32 minutes",
-    providerFailure: null,
   });
 
   it("rebuilds the target from the server as it is now, so the capsule offers Retry", () => {
@@ -333,53 +318,29 @@ describe("resolveRestoredRetry", () => {
   });
 });
 
-it("settles provider-only rows independently and keeps pending server work visible", () => {
-  const row: UpdateRunMachine = {
-    environmentId: EnvironmentId.make("fast"),
-    label: "Fast",
-    updatesProviders: true,
-    server: null,
+it("keeps pending server work visible while waiting for server progress", () => {
+  const environmentId = EnvironmentId.make("remote");
+  const pending: UpdateRunMachine = {
+    environmentId,
+    label: "Remote",
+    server: {
+      environmentId,
+      serverLabel: "Remote",
+      selfUpdate: "boot-service",
+      targetVersion: "0.1.12",
+    },
     handedOffVersion: null,
     startedAt: 0,
     result: null,
     failure: null,
-    providerFailure: null,
   };
-  expect(finishMachineProviders(row, null)).toMatchObject({
-    result: "done",
-    updatesProviders: false,
-  });
-  const failure = machineProviderFailure([
-    { status: "failed", line: "offline" },
-    { status: "updated", driver: ProviderDriverKind.make("codex"), message: null },
-    { status: "interrupted" },
-  ]);
-  expect(machineProviderFailure([{ status: "interrupted" }])).toBe("Provider update interrupted");
-  expect(finishMachineProviders(row, failure)).toMatchObject({
-    result: "failed",
-    failure: "offline",
-  });
-  const server = {
-    environmentId: row.environmentId,
-    serverLabel: row.label,
-    selfUpdate: "boot-service" as const,
-    desktopAppUpdate: false,
-    targetVersion: "0.1.12",
-  };
-  const pending = finishMachineProviders({ ...row, server }, failure);
-  expect(resolveUpdateRunMachineStatus(pending, "providers", { status: "idle" })).toBe("waiting");
+  expect(resolveUpdateRunMachineStatus(pending, { status: "idle" })).toBe("waiting");
   expect(
     describeUpdateCapsule(
-      { phase: "providers", machines: [pending], restartAt: null, localVersion: null },
+      { phase: "servers", machines: [pending], restartAt: null, localVersion: null },
       [{ machine: pending, status: "waiting", restoredRetry: null }],
       null,
       180_001,
     ),
   ).toMatchObject({ tone: "slow", slow: { status: "waiting", elapsed: "3m" } });
-  expect(pending).toMatchObject({
-    result: null,
-    updatesProviders: false,
-    providerFailure: "offline",
-    server,
-  });
 });

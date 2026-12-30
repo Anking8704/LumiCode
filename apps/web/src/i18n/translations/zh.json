@@ -20517,7 +20517,6 @@
   "bf51e139bf7b5f36": "无法下载更新",
   "f2b9f0ec0a0cdd88": "无法开始下载更新",
   "090e7070ddac5217": "正在检查更新…",
-  "8c7ca771b5379228": "无法全部更新",
   "ecdc3ccb9962ca52": ["请在这台设备上手动将 LumiCode 更新到 ", ["version"], " 版本。"],
   "59872434619c8cae": [["tooltip"], "：", ["detail"]],
   "5b97c3c002e82bab": "已就绪",
@@ -20561,15 +20560,6 @@
       "plural",
       {
         "other": ["更新 ", ["count"], " 台机器？"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "other": [["count"], " 个提供方更新"]
       }
     ]
   ],
@@ -20623,8 +20613,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "模型服务商",
-  "f4baf8deafbb227d": "已跳过",
   "f938bb483eb3d189": "最后重启",
   "4a537961b4c9ed6d": "未连接",
   "b65827a0bb2842d9": "需要手动更新",
@@ -20678,7 +20666,6 @@
   "ec53e7669c2028c5": ["正在下载 ", ["percent"], "%"],
   "fc0c7383f68acc25": ["LumiCode v", ["version"], " 更新失败"],
   "ad034b5017a756fd": [["machine"], " 失败"],
-  "dc8379827614781d": "正在更新服务商",
   "702991d004304b1c": "等待中",
   "ff69810de5340bfb": "完成",
   "165a1c9ccc2ccb64": "失败",
@@ -20689,42 +20676,6 @@
       "plural",
       {
         "other": [["machines"], " 仍在重启。"]
-      }
-    ]
-  ],
-  "510fc278326d3020": [
-    "更新此应用、",
-    [
-      "servers",
-      "plural",
-      {
-        "other": [["servers"], " 台服务器"]
-      }
-    ],
-    "和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "已更新此应用、",
-    [
-      "servers",
-      "plural",
-      {
-        "other": [["servers"], " 台服务器"]
-      }
-    ],
-    "和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
       }
     ]
   ],
@@ -20745,62 +20696,6 @@
       "plural",
       {
         "other": [["servers"], " 台服务器"]
-      }
-    ]
-  ],
-  "b522a0f7e58274df": [
-    "更新此应用和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "已更新此应用和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "169f5097f7df38bc": [
-    "更新 ",
-    [
-      "servers",
-      "plural",
-      {
-        "other": [["servers"], " 台服务器"]
-      }
-    ],
-    "和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    "已更新 ",
-    [
-      "servers",
-      "plural",
-      {
-        "other": [["servers"], " 台服务器"]
-      }
-    ],
-    "和 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
       }
     ]
   ],
@@ -20826,45 +20721,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "在 ",
-    [
-      "machines",
-      "plural",
-      {
-        "other": [["machines"], " 台机器"]
-      }
-    ],
-    "上",
-    "更新 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "更新 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    "已更新 ",
-    [
-      "providers",
-      "plural",
-      {
-        "other": [["providers"], " 个提供方"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["更新 ", ["items"]],
   "e419a0d544b3220c": "无法开始更新",
   "ef55990f7990c126": [["machine"], "：", ["failure"]],
@@ -20877,7 +20733,6 @@
     ["version"],
     "。"
   ],
-  "9e415f0ae5ad30e1": "提供方更新已中断",
   "aed147971ae54e39": "复制失败",
   "6f1987ad33d55517": [["label"], " 饱和度与亮度"],
   "7370efcc114209eb": [["label"], " 饱和度"],

@@ -23577,7 +23577,6 @@
   "bf51e139bf7b5f36": "Nie udało się pobrać aktualizacji",
   "f2b9f0ec0a0cdd88": "Nie udało się rozpocząć pobierania aktualizacji",
   "090e7070ddac5217": "Sprawdzanie aktualizacji…",
-  "8c7ca771b5379228": "Nie udało się zaktualizować wszystkiego",
   "ecdc3ccb9962ca52": [
     "Zaktualizuj ręcznie LumiCode do wersji ",
     ["version"],
@@ -23634,18 +23633,6 @@
         "many": ["Zaktualizować ", ["count"], " maszyn?"],
         "one": ["Zaktualizować ", ["count"], " maszynę?"],
         "other": ["Zaktualizować ", ["count"], " maszyn?"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "few": [["count"], " aktualizacje dostawców"],
-        "many": [["count"], " aktualizacji dostawców"],
-        "one": [["count"], " aktualizacja dostawcy"],
-        "other": [["count"], " aktualizacji dostawców"]
       }
     ]
   ],
@@ -23723,8 +23710,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "Dostawcy",
-  "f4baf8deafbb227d": "Pominięte",
   "f938bb483eb3d189": "uruchamia się ponownie jako ostatni",
   "4a537961b4c9ed6d": "niepołączony",
   "b65827a0bb2842d9": "wymaga ręcznej aktualizacji",
@@ -23785,7 +23770,6 @@
   "ec53e7669c2028c5": ["Pobieranie ", ["percent"], "%"],
   "fc0c7383f68acc25": ["Nie udało się zaktualizować do LumiCode v", ["version"]],
   "ad034b5017a756fd": ["Niepowodzenie: ", ["machine"]],
-  "dc8379827614781d": "aktualizowanie dostawców",
   "702991d004304b1c": "oczekiwanie",
   "ff69810de5340bfb": "gotowe",
   "165a1c9ccc2ccb64": "niepowodzenie",
@@ -23799,54 +23783,6 @@
         "many": [["machines"], " nadal się uruchamia ponownie."],
         "one": [["machines"], " nadal się uruchamia ponownie."],
         "other": [["machines"], " nadal się uruchamia ponownie."]
-      }
-    ]
-  ],
-  "510fc278326d3020": [
-    "Zaktualizuj tę aplikację, ",
-    [
-      "servers",
-      "plural",
-      {
-        "few": [["servers"], " serwery"],
-        "many": [["servers"], " serwerów"],
-        "one": [["servers"], " serwer"],
-        "other": [["servers"], " serwerów"]
-      }
-    ],
-    " i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "Zaktualizowano tę aplikację, ",
-    [
-      "servers",
-      "plural",
-      {
-        "few": [["servers"], " serwery"],
-        "many": [["servers"], " serwerów"],
-        "one": [["servers"], " serwer"],
-        "other": [["servers"], " serwerów"]
-      }
-    ],
-    " i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
       }
     ]
   ],
@@ -23873,80 +23809,6 @@
         "many": [["servers"], " serwerów"],
         "one": [["servers"], " serwer"],
         "other": [["servers"], " serwerów"]
-      }
-    ]
-  ],
-  "b522a0f7e58274df": [
-    "Zaktualizuj tę aplikację i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "Zaktualizowano tę aplikację i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
-  "169f5097f7df38bc": [
-    "Zaktualizuj ",
-    [
-      "servers",
-      "plural",
-      {
-        "few": [["servers"], " serwery"],
-        "many": [["servers"], " serwerów"],
-        "one": [["servers"], " serwer"],
-        "other": [["servers"], " serwerów"]
-      }
-    ],
-    " i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    "Zaktualizowano ",
-    [
-      "servers",
-      "plural",
-      {
-        "few": [["servers"], " serwery"],
-        "many": [["servers"], " serwerów"],
-        "one": [["servers"], " serwer"],
-        "other": [["servers"], " serwerów"]
-      }
-    ],
-    " i ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
       }
     ]
   ],
@@ -23978,56 +23840,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "Zaktualizuj ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ],
-    " na ",
-    [
-      "machines",
-      "plural",
-      {
-        "few": [["machines"], " komputerach"],
-        "many": [["machines"], " komputerach"],
-        "one": [["machines"], " komputerze"],
-        "other": [["machines"], " komputerach"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "Zaktualizuj ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    "Zaktualizowano ",
-    [
-      "providers",
-      "plural",
-      {
-        "few": [["providers"], " dostawców"],
-        "many": [["providers"], " dostawców"],
-        "one": [["providers"], " dostawcę"],
-        "other": [["providers"], " dostawców"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["Zaktualizuj ", ["items"]],
   "e419a0d544b3220c": "Nie udało się rozpocząć aktualizacji",
   "ef55990f7990c126": [["machine"], ": ", ["failure"]],
@@ -24040,7 +23852,6 @@
     ["version"],
     " ponownie z przycisku aktualizacji."
   ],
-  "9e415f0ae5ad30e1": "Aktualizacja dostawcy przerwana",
   "aed147971ae54e39": "Nie udało się skopiować",
   "6f1987ad33d55517": ["Nasycenie i jasność: ", ["label"]],
   "7370efcc114209eb": ["Nasycenie: ", ["label"]],

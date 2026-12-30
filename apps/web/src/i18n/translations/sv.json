@@ -21835,7 +21835,6 @@
   "bf51e139bf7b5f36": "Kunde inte ladda ned uppdateringen",
   "f2b9f0ec0a0cdd88": "Kunde inte starta nedladdningen av uppdateringen",
   "090e7070ddac5217": "Söker efter uppdateringar…",
-  "8c7ca771b5379228": "Kunde inte uppdatera allt",
   "ecdc3ccb9962ca52": ["Uppdatera LumiCode till ", ["version"], " manuellt på den här datorn."],
   "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
   "5b97c3c002e82bab": "Klar",
@@ -21882,16 +21881,6 @@
       {
         "one": ["Uppdatera ", ["count"], " dator?"],
         "other": ["Uppdatera ", ["count"], " datorer?"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " leverantörsuppdatering"],
-        "other": [["count"], " leverantörsuppdateringar"]
       }
     ]
   ],
@@ -21949,8 +21938,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "Leverantörer",
-  "f4baf8deafbb227d": "Överhoppad",
   "f938bb483eb3d189": "startar om sist",
   "4a537961b4c9ed6d": "inte ansluten",
   "b65827a0bb2842d9": "behöver uppdateras manuellt",
@@ -22013,7 +22000,6 @@
   "ec53e7669c2028c5": ["Laddar ned ", ["percent"], " %"],
   "fc0c7383f68acc25": ["Det gick inte att uppdatera till LumiCode v", ["version"]],
   "ad034b5017a756fd": [["machine"], " misslyckades"],
-  "dc8379827614781d": "uppdaterar leverantörer",
   "702991d004304b1c": "väntar",
   "ff69810de5340bfb": "klar",
   "165a1c9ccc2ccb64": "misslyckades",
@@ -22025,46 +22011,6 @@
       {
         "one": [["machines"], " startar fortfarande om."],
         "other": [["machines"], " startar fortfarande om."]
-      }
-    ]
-  ],
-  "510fc278326d3020": [
-    "Uppdatera den här appen, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servrar"]
-      }
-    ],
-    " och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "Uppdaterade den här appen, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servrar"]
-      }
-    ],
-    " och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
       }
     ]
   ],
@@ -22087,68 +22033,6 @@
       {
         "one": [["servers"], " server"],
         "other": [["servers"], " servrar"]
-      }
-    ]
-  ],
-  "b522a0f7e58274df": [
-    "Uppdatera den här appen och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "Uppdaterade den här appen och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
-  "169f5097f7df38bc": [
-    "Uppdatera ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servrar"]
-      }
-    ],
-    " och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    "Uppdaterade ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servrar"]
-      }
-    ],
-    " och ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
       }
     ]
   ],
@@ -22176,48 +22060,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "Uppdatera ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ],
-    " på ",
-    [
-      "machines",
-      "plural",
-      {
-        "one": [["machines"], " dator"],
-        "other": [["machines"], " datorer"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "Uppdatera ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    "Uppdaterade ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " leverantör"],
-        "other": [["providers"], " leverantörer"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["Uppdatera ", ["items"]],
   "e419a0d544b3220c": "Kunde inte starta uppdateringen",
   "ef55990f7990c126": [["machine"], ": ", ["failure"]],
@@ -22230,7 +22072,6 @@
     ["version"],
     " igen med uppdateringsknappen."
   ],
-  "9e415f0ae5ad30e1": "Leverantörsuppdateringen avbröts",
   "aed147971ae54e39": "Kunde inte kopiera",
   "6f1987ad33d55517": ["Mättnad och ljusstyrka för ", ["label"]],
   "7370efcc114209eb": ["Mättnad för ", ["label"]],

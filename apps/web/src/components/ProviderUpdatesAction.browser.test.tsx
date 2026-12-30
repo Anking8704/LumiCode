@@ -11,6 +11,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 
@@ -64,7 +65,11 @@ vi.mock(import("~/state/use-atom-command"), () => ({
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { toastManager } from "./ui/toast";
-import { useCheckProviderUpdates, useProviderUpdates } from "./ProviderUpdatesAction";
+import {
+  ProviderUpdatesAction,
+  useCheckProviderUpdates,
+  useProviderUpdates,
+} from "./ProviderUpdatesAction";
 
 const provider: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -233,7 +238,7 @@ it("reports a finished machine while another machine is still updating", async (
   expect(finished).toEqual([fast, slow]);
 });
 
-it("cancels every pending instance even when the transport ignores abort signals", async () => {
+it("Update all and Cancel target only pending provider instances even when the transport ignores abort signals", async () => {
   setup();
   const id = state.environments[1]!.environmentId;
   const instances = ["kimi", "qwen"].map((instanceId) => ({
@@ -245,24 +250,20 @@ it("cancels every pending instance even when the transport ignores abort signals
   state.providers.set(id, instances);
   const gate = Promise.withResolvers<void>();
   state.pending.set(id, gate.promise);
-  let updates!: ReturnType<typeof useProviderUpdates>;
-  function Probe() {
-    const next = useProviderUpdates();
-    useEffect(() => {
-      updates = next;
-    }, [next]);
-    return null;
-  }
-  await using _screen = await render(
+  await using screen = await render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <Probe />
+      <ProviderUpdatesAction />
     </RegistryContext.Provider>,
   );
-  const controller = new AbortController();
-  const pending = updates.updateAll({ signal: controller.signal, quiet: true });
   try {
-    controller.abort();
-    expect((await pending).map((run) => run.result._tag)).toEqual(["Failure", "Failure"]);
+    const updateAll = screen.getByRole("button", { name: "Update all" });
+    await userEvent.click(updateAll);
+    expect(state.updateInputs).toEqual(
+      instances.map(({ driver, instanceId }) => ({ provider: driver, instanceId })),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await expect.element(updateAll).toBeVisible();
+    expect(state.checks).toEqual([]);
     expect(state.updateInputs.slice(2)).toEqual(
       instances.map(({ driver, instanceId }) => ({
         provider: driver,

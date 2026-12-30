@@ -34,7 +34,7 @@ export function DesktopUpdateNotice({ slot }: { readonly slot: HTMLDivElement | 
     state,
     localOffer,
     run,
-    runsEverything,
+    hasServerUpdates,
     everything,
     handleAction,
     isInteractionDisabled,
@@ -43,7 +43,7 @@ export function DesktopUpdateNotice({ slot }: { readonly slot: HTMLDivElement | 
   // A coordinated run owns the restart, including its countdown and postponement.
   if (run && !download) return null;
   const offer = state?.status === "error" ? null : localOffer;
-  if (!offer && !runsEverything) return null;
+  if (!offer && !hasServerUpdates) return null;
 
   const status = offer?.status ?? "everything";
   const key = offer
@@ -51,7 +51,7 @@ export function DesktopUpdateNotice({ slot }: { readonly slot: HTMLDivElement | 
     : `everything:${everything.noticeVersion}`;
   if (dismissed.includes(key)) return null;
   const release = state?.releaseNotes.find((note) => note.version === offer?.version);
-  const detail = runsEverything
+  const detail = hasServerUpdates
     ? everything.summary
     : status === "available"
       ? release?.intro?.trim() || release?.items[0]?.replaceAll("**", "")

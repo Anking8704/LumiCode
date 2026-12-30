@@ -22,7 +22,8 @@ function relaunchWhileRestarting(environmentId: EnvironmentId, updateId?: string
         savedAt: now,
         localVersion: null,
         updatedServers: 0,
-        updatedProviders: 0,
+        // A previous app version saved provider results in the same record.
+        updatedProviders: 1,
         failures: [],
         handedOff: [
           {
@@ -53,8 +54,10 @@ describe("startDesktopUpdateLaunchNotice", () => {
 
   it("keeps a server that is still restarting from looking idle after the app relaunches", async () => {
     const environmentId = EnvironmentId.make("slow-machine");
+    using toast = vi.spyOn(toastManager, "add");
     const stop = relaunchWhileRestarting(environmentId);
     try {
+      expect(toast).not.toHaveBeenCalled();
       // Lets the registry run its cleanup of unobserved atoms before the UI mounts.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(appAtomRegistry.get(serverEnvironment.updateStateAtom(environmentId))).toMatchObject({
@@ -144,7 +147,6 @@ describe("retryFailedUpdateRunServers", () => {
     const failedMachine = (environmentId: EnvironmentId) => ({
       environmentId,
       label: environmentId,
-      updatesProviders: false,
       server: {
         environmentId,
         serverLabel: environmentId,
@@ -155,7 +157,6 @@ describe("retryFailedUpdateRunServers", () => {
       startedAt: 0,
       result: "failed" as const,
       failure: rejection,
-      providerFailure: null,
     });
     setUpdateEverythingRun(() => ({
       localVersion: null,

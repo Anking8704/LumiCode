@@ -22056,7 +22056,6 @@
   "bf51e139bf7b5f36": "Impossible de télécharger la mise à jour",
   "f2b9f0ec0a0cdd88": "Impossible de lancer le téléchargement de la mise à jour",
   "090e7070ddac5217": "Recherche de mises à jour…",
-  "8c7ca771b5379228": "Impossible de tout mettre à jour",
   "ecdc3ccb9962ca52": [
     "Sur cette machine, mettez LumiCode à jour manuellement vers la version ",
     ["version"],
@@ -22107,16 +22106,6 @@
       {
         "one": ["Mettre à jour ", ["count"], " machine ?"],
         "other": ["Mettre à jour ", ["count"], " machines ?"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " mise à jour de fournisseur"],
-        "other": [["count"], " mises à jour de fournisseurs"]
       }
     ]
   ],
@@ -22180,8 +22169,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "Fournisseurs",
-  "f4baf8deafbb227d": "Ignorés",
   "f938bb483eb3d189": "redémarre en dernier",
   "4a537961b4c9ed6d": "non connecté",
   "b65827a0bb2842d9": "nécessite une mise à jour manuelle",
@@ -22243,7 +22230,6 @@
   "ec53e7669c2028c5": ["Téléchargement ", ["percent"], " %"],
   "fc0c7383f68acc25": ["Échec de la mise à jour vers LumiCode v", ["version"]],
   "ad034b5017a756fd": ["Échec sur ", ["machine"]],
-  "dc8379827614781d": "mise à jour des fournisseurs",
   "702991d004304b1c": "en attente",
   "ff69810de5340bfb": "terminé",
   "165a1c9ccc2ccb64": "échec",
@@ -22257,47 +22243,6 @@
         "other": [["machines"], " redémarrent encore."]
       }
     ]
-  ],
-  "510fc278326d3020": [
-    "Mettre à jour cette app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " serveur"],
-        "other": [["servers"], " serveurs"]
-      }
-    ],
-    " et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "Cette app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " serveur"],
-        "other": [["servers"], " serveurs"]
-      }
-    ],
-    " et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ],
-    " mis à jour"
   ],
   "5a23363fdeebac94": [
     "Mettre à jour cette app et ",
@@ -22318,69 +22263,6 @@
       {
         "one": [["servers"], " serveur"],
         "other": [["servers"], " serveurs"]
-      }
-    ],
-    " mis à jour"
-  ],
-  "b522a0f7e58274df": [
-    "Mettre à jour cette app et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "Cette app et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ],
-    " mis à jour"
-  ],
-  "169f5097f7df38bc": [
-    "Mettre à jour ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " serveur"],
-        "other": [["servers"], " serveurs"]
-      }
-    ],
-    " et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " serveur"],
-        "other": [["servers"], " serveurs"]
-      }
-    ],
-    " et ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
       }
     ],
     " mis à jour"
@@ -22408,47 +22290,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "Mettre à jour ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ],
-    " sur ",
-    [
-      "machines",
-      "plural",
-      {
-        "one": [["machines"], " machine"],
-        "other": [["machines"], " machines"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "Mettre à jour ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur"],
-        "other": [["providers"], " fournisseurs"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " fournisseur mis à jour"],
-        "other": [["providers"], " fournisseurs mis à jour"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["Mettre à jour ", ["items"]],
   "e419a0d544b3220c": "Impossible de lancer la mise à jour",
   "ef55990f7990c126": [["machine"], " : ", ["failure"]],
@@ -22461,7 +22302,6 @@
     ["version"],
     " depuis le bouton de mise à jour."
   ],
-  "9e415f0ae5ad30e1": "Mise à jour du fournisseur interrompue",
   "aed147971ae54e39": "Échec de la copie",
   "6f1987ad33d55517": ["Saturation et luminosité de ", ["label"]],
   "7370efcc114209eb": ["Saturation de ", ["label"]],

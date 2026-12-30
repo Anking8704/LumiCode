@@ -21684,7 +21684,6 @@
   "bf51e139bf7b5f36": "Could not download update",
   "f2b9f0ec0a0cdd88": "Could not start update download",
   "090e7070ddac5217": "Checking for updates…",
-  "8c7ca771b5379228": "Could not update everything",
   "ecdc3ccb9962ca52": ["Update LumiCode to ", ["version"], " manually on this machine."],
   "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
   "5b97c3c002e82bab": "Ready",
@@ -21731,16 +21730,6 @@
       {
         "one": ["Update ", ["count"], " machine?"],
         "other": ["Update ", ["count"], " machines?"]
-      }
-    ]
-  ],
-  "f1eaa39a17043034": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " provider update"],
-        "other": [["count"], " provider updates"]
       }
     ]
   ],
@@ -21801,8 +21790,6 @@
       }
     }
   ],
-  "3d9a2f6b9c114039": "Providers",
-  "f4baf8deafbb227d": "Skipped",
   "f938bb483eb3d189": "restarts last",
   "4a537961b4c9ed6d": "not connected",
   "b65827a0bb2842d9": "needs a manual update",
@@ -21861,7 +21848,6 @@
   "ec53e7669c2028c5": ["Downloading ", ["percent"], "%"],
   "fc0c7383f68acc25": ["LumiCode v", ["version"], " update failed"],
   "ad034b5017a756fd": [["machine"], " failed"],
-  "dc8379827614781d": "updating providers",
   "702991d004304b1c": "waiting",
   "ff69810de5340bfb": "done",
   "165a1c9ccc2ccb64": "failed",
@@ -21873,46 +21859,6 @@
       {
         "one": [["machines"], " is still restarting."],
         "other": [["machines"], " are still restarting."]
-      }
-    ]
-  ],
-  "510fc278326d3020": [
-    "Update this app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servers"]
-      }
-    ],
-    ", and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
-  "1bced8645b636cf9": [
-    "Updated this app, ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servers"]
-      }
-    ],
-    ", and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
       }
     ]
   ],
@@ -21935,68 +21881,6 @@
       {
         "one": [["servers"], " server"],
         "other": [["servers"], " servers"]
-      }
-    ]
-  ],
-  "b522a0f7e58274df": [
-    "Update this app and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
-  "bde5b19a84d2c099": [
-    "Updated this app and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
-  "169f5097f7df38bc": [
-    "Update ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servers"]
-      }
-    ],
-    " and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
-  "50f2dbc80465fa2b": [
-    "Updated ",
-    [
-      "servers",
-      "plural",
-      {
-        "one": [["servers"], " server"],
-        "other": [["servers"], " servers"]
-      }
-    ],
-    " and ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
       }
     ]
   ],
@@ -22024,48 +21908,6 @@
       }
     ]
   ],
-  "44f4b38d4af447bd": [
-    "Update ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ],
-    " on ",
-    [
-      "machines",
-      "plural",
-      {
-        "one": [["machines"], " machine"],
-        "other": [["machines"], " machines"]
-      }
-    ]
-  ],
-  "e1d8d85e5aa14824": [
-    "Update ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
-  "8c02abf264b9f963": [
-    "Updated ",
-    [
-      "providers",
-      "plural",
-      {
-        "one": [["providers"], " provider"],
-        "other": [["providers"], " providers"]
-      }
-    ]
-  ],
   "98fa843b3d894abe": ["Update ", ["items"]],
   "e419a0d544b3220c": "Could not start the update",
   "ef55990f7990c126": [["machine"], ": ", ["failure"]],
@@ -22078,7 +21920,6 @@
     ["version"],
     " again from the update button."
   ],
-  "9e415f0ae5ad30e1": "Provider update interrupted",
   "aed147971ae54e39": "Failed to copy",
   "6f1987ad33d55517": [["label"], " saturation and brightness"],
   "7370efcc114209eb": [["label"], " saturation"],

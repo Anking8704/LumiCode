@@ -211,7 +211,6 @@ function SwitchPlan({
       onOpenChange={(open) => !open && cancel()}
       title={gt`Switch to ${{ label }}?`}
       version={release.version}
-      providerCount={0}
       rows={everything.rows}
       notes={[
         ...(idle.note === null ? [] : [idle.note]),
