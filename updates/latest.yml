@@ -1,9 +1,9 @@
-version: 0.2.8
+version: 0.2.9
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.8/LumiCode-0.2.8-x64.exe
-    sha512: ZPqJXLyhJYJNQkGkebhkTHDDfFnHKk8wUDnE22cVBJZ73QzByt+4TmIy/Obbgnl1XCz2c9Jt3eh+bS/agBDwAg==
-    size: 243363771
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.8/LumiCode-0.2.8-x64.exe
-sha512: ZPqJXLyhJYJNQkGkebhkTHDDfFnHKk8wUDnE22cVBJZ73QzByt+4TmIy/Obbgnl1XCz2c9Jt3eh+bS/agBDwAg==
-releaseDate: '2026-12-31T09:01:06.991Z'
-releaseNotes: "LumiCode v0.2.8：彻底修复 Antigravity (Gemini) 大体积（321 MiB）更新在 90 秒静默下载或 5 分钟客户端超时被误杀的问题——新增目标目录暂存文件字节增长监控与实时 MB 进度显示、放宽服务端总超时至 30 分钟并对齐前端 35 分钟专用超时（本地等待超时不反杀服务端），同时修复 Antigravity 托管更新取消/停滞时的后台下载纤程回收与归属隔离。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.9/LumiCode-0.2.9-x64.exe
+    sha512: scUOcKhs1o2JiYfAbc8p1OWe2qJZYWjnFQhyU+rF32MjoY7X4mw8dQCsrRz535QSJab4jPcvFfWPZCCZU/NmqA==
+    size: 243372865
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.9/LumiCode-0.2.9-x64.exe
+sha512: scUOcKhs1o2JiYfAbc8p1OWe2qJZYWjnFQhyU+rF32MjoY7X4mw8dQCsrRz535QSJab4jPcvFfWPZCCZU/NmqA==
+releaseDate: '2026-12-31T14:06:07.139Z'
+releaseNotes: "LumiCode v0.2.9：全线切换至 12 线程并发分片 + 断点续传极速下载引擎——覆盖 Antigravity（独立版绕过 agy 单线程 10 分钟超时直下官方包 + 托管版）、Codex（托管/自定义路径）与 Windows 桌面本体更新器（Electron.net.request 显式接管 GitHub 跨域 302 重定向并发下载，本地文件系统/大小/校验错误严格不回退重下），并实时显示 MB 与 MB/s 下载速度。"
