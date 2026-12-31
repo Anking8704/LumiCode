@@ -1,5 +1,6 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -8,6 +9,7 @@ const state = vi.hoisted(() => ({
   providers: [] as ServerProvider[],
   local: [] as ServerProvider[],
   update: vi.fn(),
+  manageable: new Set<string>(),
 }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => state.update }));
 vi.mock("~/state/environments", () => ({
@@ -26,7 +28,7 @@ vi.mock("~/state/environments", () => ({
     ]),
 }));
 vi.mock("~/state/session", () => ({
-  useEnvironmentsWithScope: () => new Set(["remote", "local", "offline"]),
+  useEnvironmentsWithScope: () => state.manageable,
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateProvider: {} } }));
 
@@ -55,13 +57,120 @@ function provider(status: "queued" | "running" | "succeeded" | "failed"): Server
   };
 }
 
+function offer(
+  name: string,
+  version: string,
+  latestVersion: string,
+  canUpdate = true,
+): ServerProvider {
+  const { updateState: _, ...base } = provider("running");
+  return {
+    ...base,
+    displayName: name,
+    instanceId: ProviderInstanceId.make(name.toLowerCase()),
+    driver: ProviderDriverKind.make(name === "Codex" ? "codex" : "acpRegistry"),
+    version,
+    versionAdvisory: {
+      status: "behind_latest",
+      currentVersion: version,
+      latestVersion,
+      canUpdate,
+      updateCommand: null,
+      checkedAt,
+      message: null,
+    },
+  };
+}
+
 function setup(providers: ServerProvider[]) {
   state.providers = providers;
   state.local = [];
-  state.update.mockClear();
+  state.manageable = new Set(["remote", "local"]);
+  state.update.mockReset();
+  localStorage.removeItem("lumicode:dismissed-provider-updates");
 }
 
 const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+it("dismisses the current versions until a new one is available, including manual providers", async () => {
+  setup([offer("Codex", "0.178.0", "0.180.0", false)]);
+  await using screen = await render(<SidebarProviderUpdatePill />);
+  const toggle = screen.getByRole("button", { name: "Codex 0.180.0 available" });
+  await userEvent.click(toggle);
+  await expect.element(page.getByText("Manual update required")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Update all providers");
+  await userEvent.click(page.getByRole("button", { name: "Dismiss for now" }));
+  expect(localStorage.getItem("lumicode:dismissed-provider-updates")).toContain("0.180.0");
+  await screen.rerender(<SidebarProviderUpdatePill key="remounted" />);
+  expect(screen.container.textContent).toBe("");
+  state.providers = [offer("Codex", "0.178.0", "0.181.0", false)];
+  await screen.rerender(<SidebarProviderUpdatePill key="remounted" />);
+  await userEvent.click(screen.getByRole("button", { name: "Codex 0.181.0 available" }));
+  await userEvent.click(page.getByRole("button", { name: "Go to settings" }));
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/providers"),
+  );
+  expect(screen.router?.state.location.search).toMatchObject({
+    environmentId: "remote",
+    instanceId: "codex",
+  });
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("starts a single provider and keeps the live cancel control ahead of reminders and receipts", async () => {
+  const codex = offer("Codex", "0.178.0", "0.180.0");
+  setup([codex, offer("CodeBuddy", "2.189.0", "2.192.0")]);
+  const gate = Promise.withResolvers<void>();
+  state.update.mockReturnValueOnce(gate.promise);
+  await using screen = await render(<SidebarProviderUpdatePill />);
+  await userEvent.click(screen.getByRole("button", { name: "Provider updates · 2" }));
+  await userEvent.click(page.getByRole("button", { name: "Update Codex" }));
+  expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull();
+  expect(screen.container.textContent).toContain("Queued 1");
+  expect(state.update.mock.calls.map(([request]) => request)).toEqual([
+    { environmentId: "remote", input: { provider: "codex", instanceId: "codex" } },
+  ]);
+  state.providers[0] = { ...codex, updateState: provider("running").updateState! };
+  await screen.rerender(<SidebarProviderUpdatePill />);
+  expect(screen.container.textContent).toContain("Updating 1");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(state.update.mock.calls[1]?.[0]).toEqual({
+    environmentId: "remote",
+    input: { provider: "codex", instanceId: "codex", targetVersion: "cancel" },
+  });
+  await act(async () => gate.resolve());
+  using _timers = fakeTimers();
+  state.providers[0] = { ...codex, updateState: provider("failed").updateState! };
+  await screen.rerender(<SidebarProviderUpdatePill />);
+  await advance(180);
+  expect(screen.container.textContent).toContain("update failed");
+  await advance(8_000);
+  await advance(180);
+  expect(screen.container.textContent).toContain("Provider updates · 2");
+});
+
+it("settles provider updates independently and omits manual, offline and unauthorized targets", async () => {
+  setup([
+    offer("Codex", "0.178.0", "0.180.0"),
+    offer("CodeBuddy", "2.189.0", "2.192.0"),
+    offer("Manual", "1", "2", false),
+  ]);
+  state.local = [offer("Codex", "0.178.0", "0.180.0")];
+  state.manageable.delete("local");
+  const second = Promise.withResolvers<void>();
+  state.update.mockRejectedValueOnce(new Error("offline")).mockReturnValueOnce(second.promise);
+  await using screen = await render(<SidebarProviderUpdatePill />);
+  await userEvent.click(screen.getByRole("button", { name: "Provider updates · 4" }));
+  await expect.element(page.getByText("Provider management permission required")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Offline");
+  await userEvent.click(page.getByRole("button", { name: "Update all providers" }));
+  expect(state.update.mock.calls.map(([request]) => request)).toEqual([
+    { environmentId: "remote", input: { provider: "codex", instanceId: "codex" } },
+    { environmentId: "remote", input: { provider: "acpRegistry", instanceId: "codebuddy" } },
+  ]);
+  expect(screen.container.textContent).toContain("Queued 1");
+  await act(async () => second.resolve());
+});
 
 // Fake timers move past the exit before any real transitionend can fire, like a skipped or
 // cancelled transition in the app.

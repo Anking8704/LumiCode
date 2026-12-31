@@ -80,6 +80,8 @@ import type {
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import { installationTargetKey } from "./providerMaintenanceRunner.ts";
+import type { ProviderMaintenanceManagedAction } from "@t3tools/provider-core/server/maintenance";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -524,6 +526,10 @@ const makeUpdateState = (status: "unchanged" | "running") =>
 // One Codex instance whose probe returns whatever `snapshot` currently holds.
 const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
   snapshot: Ref.Ref<ServerProvider>,
+  update?: {
+    readonly action: ProviderMaintenanceManagedAction;
+    readonly reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"];
+  },
 ) {
   const driver = ProviderDriverKind.make("codex");
   const instance = {
@@ -534,9 +540,10 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
     enabled: true,
     snapshot: {
       resolveMaintenance: () =>
-        Effect.succeed(
-          makeManualOnlyProviderMaintenanceCapabilities({ provider: driver, packageName: null }),
-        ),
+        Effect.succeed({
+          ...makeManualOnlyProviderMaintenanceCapabilities({ provider: driver, packageName: null }),
+          ...(update ? { managedUpdate: update.action } : {}),
+        }),
       getSnapshot: Ref.get(snapshot),
       refresh: Ref.get(snapshot),
       streamChanges: Stream.empty,
@@ -555,9 +562,17 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
   });
   const scope = yield* Scope.make();
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+  const mutator = update
+    ? Layer.succeed(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator, {
+        reconcile: update.reconcile,
+        rebuild: () => Effect.void,
+        reloadSecrets: () => Effect.void,
+        applySecret: () => Effect.succeed([]),
+      })
+    : layerUnusedMutator;
   return yield* Layer.build(
     ProviderRegistry.layer.pipe(
-      Layer.provide(layerUnusedMutator),
+      Layer.provide(mutator),
       Layer.provideMerge(layerInstanceRegistry),
       Layer.provideMerge(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-update-state-" }),
@@ -571,6 +586,7 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
 const layerDefaultCodexAndSecrets = Layer.mergeAll(
   ServerSecretStore.layer,
   CodexInstallation.CodexInstallation.layer.pipe(
+    Layer.provide(ServerSettingsModule.layerTest()),
     Layer.provide(Layer.succeed(HostProcess.Environment, {})),
   ),
 ).pipe(
@@ -3221,6 +3237,56 @@ it.layer(
     describe("update results across refreshes", () => {
       const instanceId = ProviderInstanceId.make("codex");
 
+      it.effect(
+        "verifies a switched instance before its settings watcher runs without merging sibling updates",
+        () =>
+          Effect.gen(function* () {
+            const settings = yield* ServerSettingsModule.ServerSettingsService;
+            const driver = ProviderDriverKind.make("codex");
+            const snapshot = yield* Ref.make<ServerProvider>(codexUpdateSnapshot("behind_latest"));
+            const action = {
+              switchInstanceId: instanceId,
+              lockKey: "codex-managed",
+              run: () =>
+                settings
+                  .updateProviderInstance({
+                    operation: "upsert",
+                    instanceId,
+                    instance: { driver, config: { binaryPath: "managed-codex" } },
+                  })
+                  .pipe(Effect.asVoid),
+            };
+            const services = yield* buildRegistryOverSnapshot(snapshot, {
+              action,
+              reconcile: (map) =>
+                Effect.gen(function* () {
+                  expect(map[instanceId]?.config).toEqual({ binaryPath: "managed-codex" });
+                  yield* Ref.set(snapshot, { ...codexUpdateSnapshot("current"), version: "2.0.0" });
+                }),
+            });
+            const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
+              Effect.provide(services),
+            );
+            const capabilities = yield* registry.getProviderMaintenanceCapabilitiesForInstance(
+              instanceId,
+              driver,
+            );
+            expect(installationTargetKey(driver, capabilities)).not.toBe(
+              installationTargetKey(driver, {
+                ...capabilities,
+                managedUpdate: {
+                  ...action,
+                  switchInstanceId: ProviderInstanceId.make("codex-work"),
+                },
+              }),
+            );
+            yield* capabilities.managedUpdate!.run(() => Effect.void);
+            expect((yield* registry.refreshAfterUpdate(driver, instanceId))[0]?.version).toBe(
+              "2.0.0",
+            );
+          }).pipe(Effect.provide(ServerSettingsModule.layerTest())),
+      );
+
       it.effect.each([
         { status: "unchanged", advisory: "current", retired: true },
         { status: "unchanged", advisory: "behind_latest", retired: false },
@@ -3363,6 +3429,8 @@ it.layer(
               Stream.filter((provider) => provider.status === "warning" && !provider.installed),
             ),
           );
+          // The registry doesn't replay events. Start each pull before triggering its transition.
+          const pending = yield* Effect.forkChild(pendingRebuild, { startImmediately: true });
           yield* serverSettings.updateSettings({
             providerInstances: {
               ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
@@ -3376,12 +3444,13 @@ it.layer(
           yield* Deferred.succeed(allowLazySettingsStream, undefined);
 
           yield* Deferred.await(secondProbeStarted);
-          yield* pendingRebuild;
+          yield* Fiber.join(pending);
           const rebuiltError = yield* Stream.toPull(
             codexSnapshots.pipe(Stream.filter((provider) => provider.status === "error")),
           );
+          const result = yield* Effect.forkChild(rebuiltError, { startImmediately: true });
           yield* Deferred.succeed(releaseSecondProbe, undefined);
-          const [reprobedCodex] = yield* rebuiltError;
+          const [reprobedCodex] = yield* Fiber.join(result);
           assert.deepStrictEqual(spawnedCommands, [firstMissing, secondMissing]);
           assert.strictEqual(reprobedCodex?.status, "error");
           assert.strictEqual(reprobedCodex?.installed, false);

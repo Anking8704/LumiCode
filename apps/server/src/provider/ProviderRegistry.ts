@@ -41,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
+import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import {
   hydrateCachedProvider,
@@ -556,7 +557,8 @@ export const layer = Layer.effect(
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
-    const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const updateChecksEnabled = serverSettings.getSettings.pipe(
       Effect.map((settings) => settings.enableProviderUpdateChecks),
       Effect.orElseSucceed(() => false),
     );
@@ -1160,7 +1162,24 @@ export const layer = Layer.effect(
       if (!instance || instance.driverKind !== provider) {
         return makeManualProviderMaintenanceCapabilities(provider);
       }
-      return yield* instance.snapshot.resolveMaintenance(options);
+      const capabilities = yield* instance.snapshot.resolveMaintenance(options);
+      const action = capabilities.managedUpdate;
+      if (action?.switchInstanceId !== instanceId) return capabilities;
+      return {
+        ...capabilities,
+        managedUpdate: {
+          ...action,
+          // Verification must see the new executable even if the settings watcher is still queued.
+          run: (onProgress: Parameters<typeof action.run>[0]) =>
+            action.run(onProgress).pipe(
+              Effect.andThen(serverSettings.getSettings),
+              Effect.flatMap((settings) =>
+                instanceRegistryMutator.reconcile(deriveProviderInstanceConfigMap(settings)),
+              ),
+              Effect.andThen(syncLiveSourcesAndContinue),
+            ),
+        },
+      };
     });
 
     const syncLiveSources = syncSemaphore.withPermits(1)(

@@ -44,6 +44,45 @@ interface ProviderUpdateSidebarPillOptions {
 }
 
 const PROVIDER_UPDATE_SUCCESS_VISIBLE_MS = 3_000;
+const PROVIDER_UPDATE_ISSUE_VISIBLE_MS = 8_000;
+
+export interface ProviderUpdateSnapshot {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly provider: ServerProvider;
+}
+
+export function getProviderUpdateReminder(
+  snapshots: ReadonlyArray<ProviderUpdateSnapshot>,
+  manageable: ReadonlySet<EnvironmentId>,
+  dismissed: ReadonlyArray<string>,
+) {
+  const items = snapshots.flatMap((snapshot) => {
+    const { environmentId, provider } = snapshot;
+    const advisory = provider.versionAdvisory;
+    if (advisory?.status !== "behind_latest") return [];
+    const allowed = manageable.has(environmentId);
+    return [
+      {
+        ...snapshot,
+        name: provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
+        current: advisory.currentVersion ?? provider.installedVersion ?? provider.version,
+        latest: advisory.latestVersion,
+        key: JSON.stringify([
+          environmentId,
+          provider.driver,
+          provider.instanceId,
+          advisory.latestVersion,
+        ]),
+        canUpdate: allowed && isProviderUpdateCandidate(provider),
+        requiresPermission: !allowed && advisory.canUpdate,
+      },
+    ];
+  });
+  // Machines reconnect independently. A dismissed subset must stay quiet until a new offer appears.
+  if (items.every(({ key }) => dismissed.includes(key))) return null;
+  return { items, signature: items.map(({ key }) => key).toSorted() };
+}
 
 function formatVersion(value: string): string {
   return value.startsWith("v") ? value : `v${value}`;
@@ -436,6 +475,7 @@ export function getProviderUpdateSidebarPillView(
             ),
       description: getFailedProviderUpdateDescription(failedProviders, resolve),
       dismissible: true,
+      dismissAfterVisibleMs: PROVIDER_UPDATE_ISSUE_VISIBLE_MS,
     });
   }
 
@@ -470,6 +510,7 @@ export function getProviderUpdateSidebarPillView(
               msg`${{ providers: formatProviderList(unchangedProviders, resolve) }} still appear outdated. Review provider settings for details.`,
             ),
       dismissible: true,
+      dismissAfterVisibleMs: PROVIDER_UPDATE_ISSUE_VISIBLE_MS,
     });
   }
 

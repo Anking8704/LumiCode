@@ -9,7 +9,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
@@ -42,6 +44,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     environment?: NodeJS.ProcessEnv;
     runtimeRenameFailures?: number;
+    verifyRuntime?: boolean;
     /** Served by URL instead of the pinned package. */
     responses?: Readonly<Record<string, () => Response>>;
   } = {},
@@ -68,6 +71,18 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const failedRenames = yield* Queue.unbounded<void>();
   const lockingFs: FileSystem.FileSystem = {
     ...fs,
+    // The archive models a Darwin release. NTFS does not retain its POSIX execute bits.
+    stat: (file) =>
+      fs
+        .stat(file)
+        .pipe(
+          Effect.map((info) =>
+            HostProcess.Platform.defaultValue() === "win32" &&
+            /[/\\](bin|codex-path)[/\\](codex|codex-code-mode-host|rg)$/u.test(file)
+              ? { ...info, mode: info.mode | 0o111 }
+              : info,
+          ),
+        ),
     // Suspended so each retry of the same effect is a fresh attempt, like the real rename.
     rename: (from, to) =>
       Effect.suspend(() =>
@@ -91,7 +106,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const installation = yield* CodexInstallation.makeCodexInstallation({
     baseDir,
     releaseAsset: { ...asset, sha256 },
-    validate: () => Effect.void,
+    ...(!input.verifyRuntime && { validate: () => Effect.void }),
     ...input.options,
   }).pipe(
     Effect.provideService(ModelManifest.ModelManifest, {
@@ -406,7 +421,10 @@ it.effect(
       yield* installation.start;
       expect((yield* terminalState(installation)).phase).toBe("succeeded");
       const executable = yield* installation.resolve();
-      expect(executable.executablePath).toBe(`${baseDir}/tools/codex/0.156.1/bin/codex`);
+      const path = yield* Path.Path;
+      expect(executable.executablePath).toBe(
+        path.join(baseDir, "tools", "codex", "0.156.1", "bin", "codex"),
+      );
       expect(
         yield* fs.readFileString(`${executable.managedVersionDirectory}/bin/codex-code-mode-host`),
       ).toBe("host");
@@ -540,6 +558,147 @@ const upstreamResponses = (checksum: string) => ({
   [`${upstreamReleaseUrl}/codex-package-aarch64-apple-darwin.tar.gz`]: () =>
     new Response(upstreamArchive),
 });
+
+it.effect.each(["valid", "wrong-version", "no-app-server"] as const)(
+  "prepares the latest managed runtime without switching the shared active release: %s",
+  (runtime) =>
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const checksum = Hex.encode(
+        yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+      );
+      const path = yield* Path.Path;
+      const node = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const probes: string[] = [];
+      const first = yield* makeHarness();
+      yield* first.installation.start;
+      expect((yield* terminalState(first.installation)).phase).toBe("succeeded");
+      const previous = yield* first.installation.resolve();
+      const activeBefore = yield* first.fs.readFileString(
+        path.join(first.installation.managedDirectory, "active.json"),
+      );
+      const unmanaged = path.join(first.installation.managedDirectory, "0.150.0");
+      yield* first.fs.makeDirectory(unmanaged);
+      const h = yield* makeHarness({
+        baseDir: first.baseDir,
+        options: { protectedBinaryPaths: Effect.succeed([previous.executablePath]) },
+        responses: upstreamResponses(checksum),
+        verifyRuntime: true,
+        spawner: ChildProcessSpawner.make((command) => {
+          if (
+            !ChildProcess.isStandardCommand(command) ||
+            path.basename(command.command) !== "codex"
+          )
+            return node.spawn(command);
+          const probe = command.args.join(" ");
+          probes.push(probe);
+          const program =
+            probe === "--version"
+              ? `console.log("codex-cli ${runtime === "wrong-version" ? asset.version : upstreamVersion}")`
+              : `process.exit(${runtime === "no-app-server" ? 1 : 0})`;
+          return node.spawn(ChildProcess.make(process.execPath, ["-e", program]));
+        }),
+      });
+      const stateBefore = yield* h.installation.state;
+      const progress: string[] = [];
+      const result = yield* Effect.exit(
+        h.installation.installManagedLatest!((message) =>
+          Effect.sync(() => {
+            progress.push(message);
+          }),
+        ).pipe(Effect.scoped),
+      );
+      expect(probes).toEqual(
+        runtime === "wrong-version" ? ["--version"] : ["--version", "app-server --help"],
+      );
+      expect(Exit.isSuccess(result)).toBe(runtime === "valid");
+      expect(progress).toContain("Checking Codex.");
+      // Shared managed runtime (active.json + resolve + state) must remain untouched.
+      expect((yield* h.installation.resolve()).version).toBe(asset.version);
+      expect(yield* h.installation.state).toEqual(stateBefore);
+      expect(
+        yield* h.fs.readFileString(path.join(h.installation.managedDirectory, "active.json")),
+      ).toBe(activeBefore);
+      expect(yield* h.fs.exists(previous.executablePath)).toBe(true);
+      if (Exit.isSuccess(result)) {
+        const prepared = result.value;
+        expect(prepared.version).toBe(upstreamVersion);
+        expect(yield* h.fs.exists(prepared.executablePath)).toBe(true);
+        // Restarting while the custom instance pins the prepared release keeps both versions.
+        const restarted = yield* makeHarness({
+          baseDir: first.baseDir,
+          options: { protectedBinaryPaths: Effect.succeed([prepared.executablePath]) },
+        });
+        expect((yield* restarted.installation.resolve()).version).toBe(asset.version);
+        expect(yield* restarted.fs.exists(previous.executablePath)).toBe(true);
+        expect(yield* restarted.fs.exists(prepared.executablePath)).toBe(true);
+        // Once no custom instance references the prepared release, startup prunes only it.
+        yield* makeHarness({ baseDir: first.baseDir });
+        expect(yield* h.fs.exists(previous.executablePath)).toBe(true);
+        expect(yield* h.fs.exists(prepared.executablePath)).toBe(false);
+        expect(yield* h.fs.exists(unmanaged)).toBe(true);
+      } else {
+        expect(
+          yield* h.fs.exists(path.join(h.installation.managedDirectory, upstreamVersion)),
+        ).toBe(false);
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "cancelling a managed provider update stops before publication and keeps shared state",
+  () =>
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const checksum = Hex.encode(
+        yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+      );
+      // 1. Fresh managed directory: cancellation cleans staging without mutating shared state.
+      const freshVerifying = yield* Deferred.make<void>();
+      const fresh = yield* makeHarness({
+        responses: upstreamResponses(checksum),
+        options: {
+          validate: () =>
+            Deferred.succeed(freshVerifying, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      });
+      const freshTask = yield* fresh.installation.installManagedLatest!(() => Effect.void).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(freshVerifying);
+      yield* Fiber.interrupt(freshTask);
+      expect((yield* fresh.installation.state).phase).toBe("idle");
+      expect(yield* fresh.fs.readDirectory(fresh.installation.managedDirectory)).toEqual([]);
+
+      // 2. Existing shared managed runtime: cancelling custom update preserves active version & state.
+      const existingBase = yield* makeHarness();
+      yield* existingBase.installation.start;
+      expect((yield* terminalState(existingBase.installation)).phase).toBe("succeeded");
+      const verifying = yield* Deferred.make<void>();
+      const shared = yield* makeHarness({
+        baseDir: existingBase.baseDir,
+        responses: upstreamResponses(checksum),
+        options: {
+          validate: () => Deferred.succeed(verifying, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      });
+      const stateBefore = yield* shared.installation.state;
+      const task = yield* shared.installation.installManagedLatest!(() => Effect.void).pipe(
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(verifying);
+      yield* Fiber.interrupt(task);
+      expect(yield* shared.installation.state).toEqual(stateBefore);
+      expect((yield* shared.installation.resolve()).version).toBe(asset.version);
+      expect(
+        (yield* shared.fs.readDirectory(shared.installation.managedDirectory)).filter(
+          (name) => name.startsWith(".install-") || name === upstreamVersion,
+        ),
+      ).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.effect("updates a managed install to OpenAI's newest release and never downgrades it", () =>
   Effect.gen(function* () {

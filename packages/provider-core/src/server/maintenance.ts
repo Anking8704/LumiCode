@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 
 export interface ProviderMaintenanceCapabilities {
@@ -37,6 +37,8 @@ export interface ProviderMaintenanceCapabilities {
 
 export interface ProviderMaintenanceManagedAction {
   readonly lockKey: string;
+  /** A side-by-side installation can share a download lock but switch only this instance. */
+  readonly switchInstanceId?: ProviderInstanceId;
   /** Completes once the new runtime is installed. `onProgress` takes each step's status line. */
   readonly run: (
     onProgress: (message: string) => Effect.Effect<void>,

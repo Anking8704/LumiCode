@@ -10,6 +10,7 @@ import {
 import { AcpRegistrySettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import { createProviderVersionAdvisory } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -473,6 +474,73 @@ describe("AcpRegistrySupport", () => {
         });
       }
     }).pipe(Effect.provide(layerResolver(() => Effect.die("unexpected registry access")))),
+  );
+
+  it.effect("uses the matching global npm shim for an extensionless Windows node.exe bin", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cacheDir = yield* fs.makeTempDirectoryScoped();
+      const prefix = path.join(yield* fs.realPath(cacheDir), "npm");
+      const name = "@tencent-ai/codebuddy-code";
+      const root = path.join(prefix, "node_modules", ...name.split("/"));
+      const script = path.join(root, "bin", "codebuddy");
+      yield* fs.makeDirectory(path.dirname(script), { recursive: true });
+      yield* fs.writeFileString(script, "fixture");
+      yield* fs.writeFileString(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          name,
+          version: "2.189.0",
+          bin: { other: "bin/other", codebuddy: "bin/codebuddy" },
+        }),
+      );
+      const catalog = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+        cacheDir,
+        toolsDir: path.join(cacheDir, "tools"),
+        registryUrl,
+      }).pipe(Effect.provideService(SpawnExecutableResolution, async (command) => command));
+      const resolve = (file: string) =>
+        catalog.resolveMaintenance!(
+          settings({
+            source: "local",
+            commandPath: path.join(cacheDir, "node.exe"),
+            commandArgs: [file, "--acp"],
+          }),
+          {},
+        );
+      yield* fs.writeFileString(path.join(prefix, "other.cmd"), "fixture");
+      expect((yield* resolve(script))?.update).toBeNull();
+      yield* fs.writeFileString(path.join(prefix, "codebuddy.cmd"), "fixture");
+      const capabilities = yield* resolve(script);
+      expect(capabilities?.update).toMatchObject({
+        executable: "npm",
+        args: ["install", "-g", "--prefix", prefix, "--allow-scripts=" + name, name + "@latest"],
+      });
+      expect(
+        createProviderVersionAdvisory({
+          driver: ProviderDriverKind.make("acpRegistry"),
+          currentVersion: "2.189.0",
+          latestVersion: "2.192.0",
+          maintenanceCapabilities: capabilities!,
+        }),
+      ).toMatchObject({ status: "behind_latest", canUpdate: true });
+      const bundled = path.join(cacheDir, "WorkBuddy", "@genie", "agent-cli");
+      yield* fs.makeDirectory(bundled, { recursive: true });
+      yield* fs.writeFileString(path.join(bundled, "codebuddy"), "fixture");
+      yield* fs.writeFileString(
+        path.join(bundled, "package.json"),
+        JSON.stringify({
+          name: "@genie/agent-cli",
+          version: "1.0.0",
+          bin: "codebuddy",
+        }),
+      );
+      expect(yield* resolve(path.join(bundled, "codebuddy"))).toBeNull();
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(layerResolver(() => Effect.die("unexpected registry access"))),
+    ),
   );
 
   it.effect("installs a verified npm update under a renewable lock and keeps launching it", () => {
@@ -1764,12 +1832,12 @@ describe("on a Windows host", () => {
         };
         const dshInspected = yield* catalog.inspect(dshSettings, {
           ...process.env,
-          ...(detectedDshCmdOnly!.env ?? {}),
+          ...detectedDshCmdOnly!.env,
         });
         expect(dshInspected.status).toBe("ready");
         const dshResolved = yield* catalog.resolve(dshSettings, root, {
           ...process.env,
-          ...(detectedDshCmdOnly!.env ?? {}),
+          ...detectedDshCmdOnly!.env,
         });
         expect(dshResolved.spawn.shell).toBe(false);
         expect(dshResolved.spawn.command.toLowerCase()).toBe(dshExe.toLowerCase());

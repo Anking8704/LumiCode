@@ -333,9 +333,12 @@ export function installationTargetKey(
     return null;
   }
   const update = capabilities.update;
+  const switchInstanceId = capabilities.managedUpdate?.switchInstanceId;
   return update !== null
     ? ["installation", provider, lockKey, update.executable, ...update.args].join("\0")
-    : ["installation", provider, lockKey].join("\0");
+    : ["installation", provider, lockKey, ...(switchInstanceId ? [switchInstanceId] : [])].join(
+        "\0",
+      );
 }
 
 const MANAGED_UPDATE_SUCCEEDED: ProviderMaintenanceCommandResult = {

@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 
 import {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
+  getProviderUpdateReminder,
   getProviderUpdateSidebarPillView,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
@@ -63,6 +69,40 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
+  it("tracks dismissed versions per machine and instance across reconnects and reordering", () => {
+    const local = EnvironmentId.make("00000000-0000-4000-8000-000000000001");
+    const remote = EnvironmentId.make("00000000-0000-4000-8000-000000000002");
+    const access = new Set([local]);
+    const codex = provider({ driver: driver("codex"), updateCommand: null });
+    const home = { environmentId: local, label: "Home", provider: codex };
+    const work = { ...home, label: "Work", environmentId: remote };
+    const manual = {
+      ...home,
+      provider: provider({
+        driver: driver("codex"),
+        instanceId: instanceId("other"),
+        canUpdate: false,
+      }),
+    };
+    const current = {
+      ...home,
+      provider: provider({ driver: driver("claudeAgent"), advisoryStatus: "current" }),
+    };
+    const reminder = getProviderUpdateReminder([home, work, manual, current], access, [])!;
+    expect(reminder.items.map(({ canUpdate }) => canUpdate)).toEqual([true, false, false]);
+    expect(getProviderUpdateReminder([manual, work, home], access, reminder.signature)).toBeNull();
+    expect(
+      getProviderUpdateReminder([{ ...work, label: "Updated name" }], access, reminder.signature),
+    ).toBeNull();
+    const next = {
+      ...work,
+      provider: provider({ driver: driver("codex"), latestVersion: "1.2.0" }),
+    };
+    expect(getProviderUpdateReminder([home, next], access, reminder.signature)?.items).toHaveLength(
+      2,
+    );
+  });
+
   it("offers one-click updates for a managed runtime that has no update command", () => {
     const candidate = updateCandidate({
       driver: driver("antigravity"),

@@ -1,5 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import { CodexSettings, isManagedSettingPath, ProviderDriverKind } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -24,6 +24,7 @@ import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneratio
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
@@ -85,6 +86,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
+const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
 const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
@@ -177,6 +179,7 @@ export type CodexDriverEnv =
   | Path.Path
   | ProviderEventLoggers.ProviderEventLoggers
   | ServerConfig.ServerConfig
+  | ServerSettings.ServerSettingsService
   | ServerSecretStore.ServerSecretStore
   | ServerEnvironment.ServerEnvironmentIdentity
   | CodexInstallation.CodexInstallation
@@ -227,6 +230,12 @@ export const CodexDriver: ProviderDriver<
     const httpClient = yield* HttpClient.HttpClient;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const installation = yield* CodexInstallation.CodexInstallation;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const policy = serverSettings.managedPolicy;
+    const lockedSettings = policy?.limits?.providers?.lockedInstanceFields?.[DRIVER_KIND] ?? [];
+    const binaryPathLocked =
+      isManagedSettingPath({ lockedSettings }, "config.binaryPath") ||
+      isManagedSettingPath(policy, `providerInstances.${instanceId}.config.binaryPath`);
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
     const processEnv = yield* withVendorCliInstallPath(
@@ -287,9 +296,44 @@ export const CodexDriver: ProviderDriver<
         Effect.provideService(Path.Path, pathService),
       ),
     );
+    const installLatest = installation.installManagedLatest;
+    const managedUpdate: ProviderMaintenanceCapabilities["managedUpdate"] =
+      !installLatest || binaryPathLocked
+        ? undefined
+        : {
+            lockKey: `codex-managed:${installation.managedDirectory}`,
+            switchInstanceId: instanceId,
+            run: Effect.fn("CodexDriver.updateBinaryPath")(function* (onProgress) {
+              const before = yield* serverSettings.getSettings;
+              const { executablePath } = yield* installLatest(onProgress);
+              const saved = yield* serverSettings.updateProviderInstance({
+                operation: "setBinaryPath",
+                instanceId,
+                driver: DRIVER_KIND,
+                expectedBinaryPath: config.binaryPath,
+                wasImplicit: before.providerInstances[instanceId] === undefined,
+                binaryPath: executablePath,
+              });
+              const entry = saved.providerInstances[instanceId];
+              if (
+                entry?.driver !== DRIVER_KIND ||
+                !hasBinaryPath(entry.config) ||
+                entry.config.binaryPath !== executablePath
+              ) {
+                return yield* new CodexInstallation.CodexInstallationError({
+                  operation: "update",
+                  detail: "The Codex instance changed during the update. Refresh and try again.",
+                });
+              }
+            }, Effect.scoped),
+          };
     const resolveMaintenance: typeof resolveInstallation = (options) =>
       resolveInstallation(options).pipe(
-        Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
+        Effect.map((capabilities) =>
+          capabilities.update === null && managedUpdate
+            ? { ...capabilities, managedUpdate }
+            : withCodexNativeLatestVersion(capabilities, httpClient),
+        ),
       );
 
     const orchestrationAdapter = yield* makeLazyProviderAdapter({

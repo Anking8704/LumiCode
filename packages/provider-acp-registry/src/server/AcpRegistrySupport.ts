@@ -2194,18 +2194,25 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     if (!script || !path.isAbsolute(script)) return null;
     const real = yield* fileSystem.realPath(script).pipe(Effect.orElseSucceed(() => null));
     if (!real) return null;
-    const match = /^(.*[/\\]node_modules[/\\]((?:@[^/\\]+[/\\])?[^/\\]+))[/\\]/iu.exec(real);
+    const match = /^((.*[/\\])node_modules[/\\]((?:@[^/\\]+[/\\])?[^/\\]+))[/\\]/iu.exec(real);
     if (!match) return null;
-    const manifest = yield* readManifest(match[1]!);
+    const root = match[1]!;
+    const manifest = yield* readManifest(root);
     if (
       !manifest ||
-      manifest.name !== match[2]!.replaceAll("\\", "/") ||
+      manifest.name !== match[3]!.replaceAll("\\", "/") ||
       !/^(?:@[\w.-]+\/)?[a-z0-9][\w.-]*$/iu.test(manifest.name)
     )
       return null;
-    const bins = typeof manifest.bin === "string" ? [manifest.bin] : Object.values(manifest.bin);
-    if (!bins.some((bin) => path.resolve(match[1]!, bin) === real)) return null;
-    return { name: manifest.name, version: manifest.version, script };
+    const bins =
+      typeof manifest.bin === "string"
+        ? { [manifest.name.split("/").at(-1)!]: manifest.bin }
+        : manifest.bin;
+    const binNames = Object.entries(bins)
+      .filter(([, bin]) => path.resolve(root, bin) === real)
+      .map(([name]) => name);
+    if (!binNames.length) return null;
+    return { name: manifest.name, version: manifest.version, script, prefix: match[2]!, binNames };
   });
 
   const npmTarget = (agent: AcpRegistryAgent, version: string): AcpRegistryAgent => {
@@ -2270,13 +2277,26 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       const command = yield* resolveExecutable(settings.commandPath.trim(), environment);
       const local = command && (yield* localNpmPackage(command, settings.commandArgs));
       if (!local) return null;
+      // node.exe can run extensionless scripts, but Windows command resolution needs the npm shim.
+      let binaryPath = local.script;
+      if (platform === "win32") {
+        for (const name of local.binNames) {
+          if (!/^[\w.-]+$/u.test(name)) continue;
+          const shim = path.join(local.prefix, name + ".cmd");
+          const info = yield* fileSystem.stat(shim).pipe(Effect.option);
+          if (Option.isSome(info) && info.value.type === "File") {
+            binaryPath = shim;
+            break;
+          }
+        }
+      }
       return yield* resolveProviderMaintenanceCapabilitiesEffect(
         makePackageManagedProviderMaintenanceResolver({
           provider,
           npmPackageName: local.name,
           nativeUpdate: null,
         }),
-        { binaryPath: local.script, env: environment },
+        { binaryPath, env: environment },
       ).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),

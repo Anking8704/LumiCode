@@ -3,19 +3,38 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEnvironments, useEnvironmentProviders } from "~/state/environments";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { AuthProvidersManageScope } from "@t3tools/contracts";
-import { refreshDeadline } from "~/lib/operationDeadline";
-import type { ServerProvider } from "@t3tools/contracts";
-import { CircleCheckIcon, DownloadIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import {
+  AuthProvidersManageScope,
+  type EnvironmentId,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { refreshDeadline, updateDeadline, withDeadline } from "~/lib/operationDeadline";
+import {
+  ArrowRightIcon,
+  ChevronRightIcon,
+  CircleCheckIcon,
+  DownloadIcon,
+  PackageIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useState, type CSSProperties } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import {
   isProviderUpdateActive,
+  getProviderUpdateReminder,
   getProviderUpdateSidebarPillView,
+  type ProviderUpdateSnapshot,
   type ProviderUpdateSidebarPillView,
 } from "../ProviderUpdateLaunchNotification.logic";
+import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { Button } from "../ui/button";
+import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 // Matches the pill's `duration-180` class.
@@ -48,6 +67,151 @@ function latestProviderCheckedAt(
   );
 }
 
+const DismissedUpdates = Schema.Array(Schema.String);
+
+function ProviderUpdateReminder({
+  snapshots,
+  manageable,
+  onUpdate,
+}: {
+  readonly snapshots: ReadonlyArray<ProviderUpdateSnapshot>;
+  readonly manageable: ReadonlySet<EnvironmentId>;
+  readonly onUpdate: (targets: ReadonlyArray<ProviderUpdateSnapshot>) => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const wide = useMediaQuery("(min-width: 800px)");
+  const [dismissed, dismiss] = useLocalStorage(
+    "lumicode:dismissed-provider-updates",
+    [],
+    DismissedUpdates,
+  );
+  const reminder = getProviderUpdateReminder(snapshots, manageable, dismissed);
+  if (!reminder) return null;
+  const { items, signature } = reminder;
+  const first = items[0]!;
+  const automatic = items.filter(({ canUpdate }) => canUpdate);
+  const title =
+    items.length === 1
+      ? first.latest
+        ? gt`${{ provider: first.name }} ${{ version: first.latest }} available`
+        : gt`Update available for ${{ provider: first.name }}`
+      : gt`Provider updates · ${{ count: items.length }}`;
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            data-provider-update-reminder=""
+            className="surface-glass group/notice mx-(--sidebar-row-content-inset) flex min-h-8 min-w-0 cursor-pointer items-center gap-2 rounded-full border border-sidebar-border/80 px-3 py-1.5 text-left text-xs font-medium text-sidebar-foreground shadow-xs inset-shadow-2xs inset-shadow-(color:--glass-edge) outline-none hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:border-ring/60 motion-safe:transition-[border-color,box-shadow] pointer-coarse:min-h-11"
+          />
+        }
+      >
+        <PackageIcon
+          aria-hidden
+          className="size-4 shrink-0 [--notice-ink:var(--fv-start,var(--primary))] text-(--notice-ink)"
+        />
+        <span className="min-w-0 flex-1 truncate tabular-nums">{title}</span>
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:group-hover/notice:translate-x-0.5 max-[800px]:-rotate-90"
+        />
+      </PopoverTrigger>
+      <PopoverPopup
+        side={wide ? "right" : "top"}
+        align={wide ? "end" : "start"}
+        sideOffset={wide ? 26 : 8}
+        width="md"
+        padding="none"
+        touchBackdrop
+      >
+        <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-1">
+          <PopoverTitle>{gt`Provider updates`}</PopoverTitle>
+          <PopoverClose
+            render={<Button variant="ghost-muted" size="icon-xs-pill" aria-label={gt`Close`} />}
+          >
+            <XIcon aria-hidden />
+          </PopoverClose>
+        </div>
+        <ul className="mx-4 divide-y divide-border/60">
+          {items.map((item) => (
+            <li key={item.key} className="flex items-center gap-3 py-3">
+              <ProviderInstanceIcon
+                driverKind={item.provider.driver}
+                displayName={item.name}
+                acpRegistryIconUrl={item.provider.iconUrl}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium">{item.name}</span>
+                  <span className="max-w-1/2 truncate rounded-md bg-foreground/6 px-1.5 py-0.5 text-2xs text-muted-foreground">
+                    {item.label}
+                  </span>
+                </div>
+                <div
+                  className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs wrap-anywhere text-muted-foreground tabular-nums"
+                  dir="ltr"
+                >
+                  {item.current ?? gt`Unknown`}
+                  <ArrowRightIcon aria-hidden className="size-3 shrink-0" />
+                  <span className="font-medium [--notice-ink:var(--fv-start,var(--primary))] text-(--notice-ink)">
+                    {item.latest ?? gt`Latest`}
+                  </span>
+                </div>
+                {!item.canUpdate && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {item.requiresPermission
+                      ? gt`Provider management permission required`
+                      : gt`Manual update required`}
+                  </p>
+                )}
+              </div>
+              {item.canUpdate ? (
+                <PopoverClose
+                  render={<Button size="compact" variant="outline" />}
+                  aria-label={gt`Update ${{ provider: item.name }}`}
+                  onClick={() => onUpdate([item])}
+                >
+                  {gt`Update`}
+                </PopoverClose>
+              ) : (
+                <PopoverClose
+                  render={<Button size="compact" variant="ghost" />}
+                  onClick={() =>
+                    void navigate({
+                      to: "/settings/providers",
+                      search: {
+                        environmentId: item.environmentId,
+                        instanceId: item.provider.instanceId,
+                      },
+                    })
+                  }
+                >
+                  {gt`Go to settings`}
+                </PopoverClose>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-foreground/3 px-3 py-2.5">
+          <Button
+            size="compact"
+            variant="ghost-muted"
+            onClick={() => dismiss(signature)}
+          >{gt`Dismiss for now`}</Button>
+          {automatic.length > 0 && (
+            <PopoverClose render={<Button size="compact" />} onClick={() => onUpdate(automatic)}>
+              <DownloadIcon aria-hidden />
+              {gt`Update all providers`}
+            </PopoverClose>
+          )}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 export function SidebarProviderUpdatePill() {
   const gt = useGT();
   const messages = useMessages();
@@ -56,12 +220,55 @@ export function SidebarProviderUpdatePill() {
   const byEnvironment = useEnvironmentProviders();
   const manageable = useEnvironmentsWithScope(environments, AuthProvidersManageScope);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
+  const [submitted, setSubmitted] = useState<ReadonlyArray<ProviderUpdateSnapshot>>([]);
+  const startUpdates = (targets: ReadonlyArray<ProviderUpdateSnapshot>) => {
+    setSubmitted(targets);
+    void Promise.allSettled(
+      targets.map(async (target) => {
+        const { environmentId, provider } = target;
+        const signal = updateDeadline();
+        try {
+          await withDeadline(
+            updateProvider(
+              {
+                environmentId,
+                input: { provider: provider.driver, instanceId: provider.instanceId },
+              },
+              { signal },
+            ),
+            signal,
+          );
+        } finally {
+          setSubmitted((current) => current.filter((pending) => pending !== target));
+        }
+      }),
+    );
+  };
   const snapshots = environments.flatMap(({ environmentId, label, connection }) =>
     connection.phase === "connected"
       ? (byEnvironment.get(environmentId) ?? []).map((provider) => ({
           environmentId,
           label,
-          provider,
+          // Cover the round trip to the first queued/running snapshot, never a newer result.
+          provider:
+            !isProviderUpdateActive(provider) &&
+            submitted.some(
+              (pending) =>
+                pending.environmentId === environmentId &&
+                pending.provider.instanceId === provider.instanceId &&
+                pending.provider.updateState?.finishedAt === provider.updateState?.finishedAt,
+            )
+              ? {
+                  ...provider,
+                  updateState: {
+                    status: "queued" as const,
+                    startedAt: null,
+                    finishedAt: null,
+                    output: null,
+                    message: null,
+                  },
+                }
+              : provider,
         }))
       : [],
   );
@@ -136,7 +343,8 @@ export function SidebarProviderUpdatePill() {
     } else if (!view) {
       startExit(renderedView.key, null);
     } else if (view.key !== renderedView.key) {
-      startExit(renderedView.key, view);
+      if (view.tone === "loading") setRenderedView(view);
+      else startExit(renderedView.key, view);
     }
   }
 
@@ -178,7 +386,13 @@ export function SidebarProviderUpdatePill() {
   }, [dismissAfterVisibleMs, exitingKey, viewKey]);
 
   if (!displayedView) {
-    return null;
+    return (
+      <ProviderUpdateReminder
+        snapshots={snapshots}
+        manageable={manageable}
+        onUpdate={startUpdates}
+      />
+    );
   }
 
   return (
@@ -236,7 +450,7 @@ export function SidebarProviderUpdatePill() {
       {displayedView.tone === "loading" && cancellable.length > 0 ? (
         <button
           type="button"
-          className="relative z-[1] me-1 shrink-0 rounded-md px-2 py-1 text-xs font-medium hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative z-[1] me-1 shrink-0 rounded-md px-2 py-1 text-xs font-medium hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={() =>
             void Promise.allSettled(
               cancellable.map(({ environmentId, provider }) =>

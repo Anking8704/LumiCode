@@ -258,11 +258,41 @@ function withoutUnknownSecretProviderConfigs(
   ) as ServerSettings["secretProviders"];
 }
 
+// A download can outlive a settings edit. Apply the switch to the latest stored entry under the
+// write semaphore, and leave removed or redirected instances alone.
+type ProviderInstanceWrite =
+  | ProviderInstanceMutation
+  | {
+      readonly operation: "setBinaryPath";
+      readonly instanceId: ProviderInstanceId;
+      readonly driver: ProviderDriverKind;
+      readonly expectedBinaryPath: string;
+      readonly wasImplicit: boolean;
+      readonly binaryPath: string;
+    };
+
 export function applyProviderInstanceMutation(
   settings: ServerSettings,
-  mutation: ProviderInstanceMutation,
+  mutation: ProviderInstanceWrite,
 ): ServerSettings {
   const providerInstances = { ...settings.providerInstances };
+  if (mutation.operation === "setBinaryPath") {
+    const { instanceId, driver, expectedBinaryPath, binaryPath } = mutation;
+    const entry = providerInstances[instanceId];
+    if (
+      entry
+        ? entry.driver !== driver
+        : !mutation.wasImplicit || instanceId !== defaultInstanceIdForDriver(driver)
+    )
+      return settings;
+    const config = entry?.config ?? {};
+    if (!Predicate.isObject(config) || Array.isArray(config) || config.setupMode === "managed")
+      return settings;
+    const currentPath = typeof config.binaryPath === "string" ? config.binaryPath.trim() : "";
+    if ((currentPath || driver) !== expectedBinaryPath) return settings;
+    providerInstances[instanceId] = { ...entry, driver, config: { ...config, binaryPath } };
+    return { ...settings, providerInstances };
+  }
   if (mutation.operation === "upsert" || mutation.operation === "create") {
     providerInstances[mutation.instanceId] = mutation.instance;
     return { ...settings, providerInstances };
@@ -319,7 +349,7 @@ function ensureSecretProviderWritesAllowed(
 
 function ensureProviderInstanceMutationAllowed(
   settings: ServerSettings,
-  mutation: ProviderInstanceMutation,
+  mutation: ProviderInstanceWrite,
   settingsPath: string,
 ): Effect.Effect<void, ServerSettingsError> {
   if (
@@ -354,7 +384,7 @@ export class ServerSettingsService extends Context.Service<
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
-      mutation: ProviderInstanceMutation,
+      mutation: ProviderInstanceWrite,
       patch?: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 

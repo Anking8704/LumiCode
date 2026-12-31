@@ -7,10 +7,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -427,43 +429,371 @@ it.layer(layerTest)("CodexDriver", (it) => {
     ),
   );
 
-  it.effect.skipIf(windowsHost)(
-    "runs the standalone updater against the shared home, not the shadow home",
-    () =>
+  it.effect.each(["rename", "redirect", "remove"] as const)(
+    "compares the path at switch time when a managed download overlaps a %s",
+    (change) =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const installation = yield* CodexInstallation.CodexInstallation;
         const path = yield* Path.Path;
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "t3-codex-driver-" })
-          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
-        const sharedHome = path.join(tempDir, "codex-home");
-        const shadowHome = path.join(tempDir, "codex-shadow");
-        const binaryPath = path.join(sharedHome, "packages", "standalone", "bin", "codex");
+        const fs = yield* FileSystem.FileSystem;
+        const temp = yield* fs.makeTempDirectoryScoped();
+        const binaryPath = path.join(temp, "0.178.0", "bin", windowsHost ? "codex.exe" : "codex");
+        const executablePath = path.join(
+          installation.managedDirectory,
+          "0.180.0",
+          "bin",
+          path.basename(binaryPath),
+        );
         yield* fs.makeDirectory(path.dirname(binaryPath), { recursive: true });
-        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
+        yield* fs.writeFileString(binaryPath, "original");
         yield* fs.chmod(binaryPath, 0o755);
-
+        const instanceId = ProviderInstanceId.make("codex-personal");
+        const config = { binaryPath, homePath: temp, launchArgs: "--quiet" };
+        const driver = CodexDriver.driverKind;
+        const entry = { driver, displayName: "Personal", config };
+        yield* settings.updateProviderInstance({
+          operation: "create",
+          instanceId,
+          instance: entry,
+        });
+        const edited = {
+          ...entry,
+          displayName: "Edited",
+          config: { ...config, binaryPath: change === "redirect" ? "elsewhere" : binaryPath },
+        };
         const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-shadow"),
-          displayName: "Codex test",
+          instanceId,
+          displayName: entry.displayName,
           enabled: false,
           environment: [],
-          config: {
-            ...CodexDriver.defaultConfig(),
-            binaryPath,
-            homePath: sharedHome,
-            shadowHomePath: shadowHome,
-          },
-        });
-
+          config: { ...CodexDriver.defaultConfig(), ...config },
+        }).pipe(
+          Effect.provideService(CodexInstallation.CodexInstallation, {
+            ...installation,
+            installManagedLatest: () =>
+              settings
+                .updateProviderInstance(
+                  change === "remove"
+                    ? { operation: "remove", instanceId }
+                    : { operation: "upsert", instanceId, instance: edited },
+                )
+                .pipe(
+                  Effect.orDie,
+                  Effect.as({
+                    executablePath,
+                    source: "managed" as const,
+                    version: "0.180.0",
+                    managedVersionDirectory: path.dirname(path.dirname(executablePath)),
+                  }),
+                ),
+          }),
+        );
         const capabilities = yield* instance.snapshot.resolveMaintenance();
-        expect(capabilities.update).toMatchObject({
-          executable: binaryPath,
-          args: ["update"],
-          lockKey: "codex-native",
-          env: { CODEX_HOME: sharedHome },
+        expect(capabilities.update).toBeNull();
+        expect(
+          createProviderVersionAdvisory({
+            driver,
+            currentVersion: "0.178.0",
+            latestVersion: "0.180.0",
+            maintenanceCapabilities: capabilities,
+          }),
+        ).toMatchObject({ status: "behind_latest", canUpdate: true });
+        expect(capabilities.managedUpdate?.switchInstanceId).toBe(instanceId);
+        const run = capabilities.managedUpdate!.run(() => Effect.void);
+        if (change === "rename") yield* run;
+        else
+          expect(yield* Effect.flip(run)).toBeInstanceOf(CodexInstallation.CodexInstallationError);
+        const saved = (yield* settings.getSettings).providerInstances[instanceId];
+        expect(saved).toEqual(
+          change === "remove"
+            ? undefined
+            : change === "redirect"
+              ? edited
+              : { ...edited, config: { ...config, binaryPath: executablePath } },
+        );
+        expect(yield* fs.readFileString(binaryPath)).toBe("original");
+      }).pipe(
+        Effect.provide(ServerSettings.layerTest()),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
+      ),
+  );
+
+  it.effect.each(["success", "redirect", "remove", "cancel"] as const)(
+    "keeps a coexisting managed Codex instance isolated when a custom instance update ends in %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const pinnedArchive = Buffer.from(
+          "H4sIAAAAAAAC/+3W0W6DIBQGYB/FcD0sKNSkD7J7aom6tmAQtzXL3n3QZM3qdWVt+n8XoCckJp78wLY3q8bu9Ge2HBbUUp7nYD4H8s9zrNdSsCxnWQLT6JULn8ye09K9h/u2/c0/jSM9xqGzo0+bf3Gdf15WQiD/Kdy61/CA+z8dlO9Wrv2387+c5Z9VZY38p7BY0+Gh8t/sVauLt9Ga9Pnnop7ln1e4/6fxRQ7qZCf/qt3YW0M2OX/JyfvljbCCy3XBSaiGH9VqH4tKuaZbC6qG4aDpTrmP3sQV2nh3Gmxvzqsud0vyjaABAAAAAAAAAAAAAAAk8gOq19rvACgAAA==",
+          "base64",
+        );
+        const latestArchive = Buffer.from(
+          "H4sIAAAAAAACA+3WzY7CIBQF4D5Kw1oqtNQmPoh7rKStP9BQdMaYefcBE43T9RQ1nm8B7Q1Jk94cYN3peW026juZDvOqsrzO3nj2yofnUK9KwZKUJREcByet/2TymabuPby29S3/NIz0EIbWDC5u/sXf/PO8EAL5j+G/ew1vuP/TXrp2bpunnf/5KP+syCvkP4bJmg5vlf96JxuVbQej4+efi2qUf17g/h/Hhezl2RzdStmhM5osUz5Lyen+RljGF0XGiK/6H9UoF4pS2rpdCCr7fq/oRtqvTocVSjt77k2nr6vud0vyg6ABAAAAAAAAAAAAAABE8gvVbjvaACgAAA==",
+          "base64",
+        );
+        const pinnedVersion = "0.156.1";
+        const latestVersion = "0.163.0";
+        const digest = yield* Digest.Digest;
+        const pinnedSha = Hex.encode(
+          yield* digest.digest(Digest.sha256, pinnedArchive).pipe(Effect.orDie),
+        );
+        const latestSha = Hex.encode(
+          yield* digest.digest(Digest.sha256, latestArchive).pipe(Effect.orDie),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-isolation-" });
+        const customTemp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-custom-" });
+        const customBinaryPath = path.join(
+          customTemp,
+          "0.178.0",
+          "bin",
+          windowsHost ? "codex.exe" : "codex",
+        );
+        yield* fs.makeDirectory(path.dirname(customBinaryPath), { recursive: true });
+        yield* fs.writeFileString(customBinaryPath, "original");
+        yield* fs.chmod(customBinaryPath, 0o755);
+        const customInstanceId = ProviderInstanceId.make("codex-custom-a");
+        const customConfig = { binaryPath: customBinaryPath, homePath: customTemp, launchArgs: "" };
+        const customEntry = {
+          driver: CodexDriver.driverKind,
+          displayName: "Custom A",
+          config: customConfig,
+        };
+        yield* settings.updateProviderInstance({
+          operation: "create",
+          instanceId: customInstanceId,
+          instance: customEntry,
         });
-      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
+        const validatingLatest = yield* Deferred.make<void>();
+        const releaseUrl = `https://github.com/openai/codex/releases/download/rust-v${latestVersion}`;
+        const lockingFs: FileSystem.FileSystem = {
+          ...fs,
+          stat: (file) =>
+            fs
+              .stat(file)
+              .pipe(
+                Effect.map((info) =>
+                  windowsHost &&
+                  /[/\\](bin|codex-path)[/\\](codex|codex-code-mode-host|rg)$/u.test(file)
+                    ? { ...info, mode: info.mode | 0o111 }
+                    : info,
+                ),
+              ),
+        };
+        const realInstallation = yield* CodexInstallation.makeCodexInstallation({
+          baseDir,
+          releaseAsset: {
+            version: pinnedVersion,
+            target: "aarch64-apple-darwin",
+            url: "https://github.com/openai/codex/releases/download/test/package.tar.gz",
+            sha256: pinnedSha,
+            archiveBytes: pinnedArchive.length,
+          },
+          validate: (_executable, expectedVersion) =>
+            expectedVersion !== latestVersion
+              ? Effect.void
+              : outcome === "cancel"
+                ? Deferred.succeed(validatingLatest, undefined).pipe(Effect.andThen(Effect.never))
+                : outcome === "redirect"
+                  ? settings
+                      .updateProviderInstance({
+                        operation: "upsert",
+                        instanceId: customInstanceId,
+                        instance: {
+                          ...customEntry,
+                          config: { ...customConfig, binaryPath: "elsewhere" },
+                        },
+                      })
+                      .pipe(Effect.orDie, Effect.asVoid)
+                  : outcome === "remove"
+                    ? settings
+                        .updateProviderInstance({
+                          operation: "remove",
+                          instanceId: customInstanceId,
+                        })
+                        .pipe(Effect.orDie, Effect.asVoid)
+                    : Effect.void,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.Architecture, "arm64"),
+          Effect.provideService(HostProcess.Environment, {
+            PATH: "",
+            SystemRoot: "C:\\Windows",
+          }),
+          Effect.provideService(FileSystem.FileSystem, lockingFs),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.sync(() => {
+                if (request.url === "https://registry.npmjs.org/@openai/codex/latest") {
+                  return HttpClientResponse.fromWeb(
+                    request,
+                    Response.json({ version: latestVersion }),
+                  );
+                }
+                if (request.url === `${releaseUrl}/codex-package_SHA256SUMS`) {
+                  return HttpClientResponse.fromWeb(
+                    request,
+                    new Response(`${latestSha}  codex-package-aarch64-apple-darwin.tar.gz\n`),
+                  );
+                }
+                const body = request.url.includes(latestVersion) ? latestArchive : pinnedArchive;
+                return HttpClientResponse.fromWeb(request, new Response(body));
+              }),
+            ),
+          ),
+        );
+
+        // Instance B: shared managed Codex runtime active at pinnedVersion.
+        yield* realInstallation.start;
+        const managedReady = yield* realInstallation.changes.pipe(
+          Stream.filter((s) => ["succeeded", "failed", "cancelled"].includes(s.phase)),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        expect(managedReady.phase).toBe("succeeded");
+        expect((yield* realInstallation.resolve()).version).toBe(pinnedVersion);
+        const stateBefore = yield* realInstallation.state;
+        const activeBefore = yield* fs.readFileString(
+          path.join(realInstallation.managedDirectory, "active.json"),
+        );
+
+        // Instance A: custom-path Codex instance triggers managedUpdate.
+        const instanceA = yield* CodexDriver.create({
+          instanceId: customInstanceId,
+          displayName: customEntry.displayName,
+          enabled: false,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), ...customConfig },
+        }).pipe(Effect.provideService(CodexInstallation.CodexInstallation, realInstallation));
+        const capabilities = yield* instanceA.snapshot.resolveMaintenance();
+        expect(capabilities.managedUpdate).toBeDefined();
+
+        if (outcome === "cancel") {
+          const fiber = yield* capabilities
+            .managedUpdate!.run(() => Effect.void)
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(validatingLatest);
+          yield* Fiber.interrupt(fiber);
+          expect(
+            yield* fs.exists(path.join(realInstallation.managedDirectory, latestVersion)),
+          ).toBe(false);
+        } else {
+          const exit = yield* Effect.exit(capabilities.managedUpdate!.run(() => Effect.void));
+          expect(Exit.isSuccess(exit)).toBe(outcome === "success");
+        }
+
+        // Instance B's shared managed runtime must remain completely unaffected in all 4 outcomes.
+        expect((yield* realInstallation.resolve()).version).toBe(pinnedVersion);
+        expect((yield* realInstallation.acquire()).version).toBe(pinnedVersion);
+        expect(yield* realInstallation.state).toEqual(stateBefore);
+        expect(
+          yield* fs.readFileString(path.join(realInstallation.managedDirectory, "active.json")),
+        ).toBe(activeBefore);
+
+        // Verify Instance A's final settings and preservation of user's original custom binary.
+        const savedA = (yield* settings.getSettings).providerInstances[customInstanceId];
+        if (outcome === "success") {
+          expect(savedA?.config).toMatchObject({
+            binaryPath: path.join(realInstallation.managedDirectory, latestVersion, "bin", "codex"),
+          });
+        } else if (outcome === "redirect") {
+          expect(savedA?.config).toMatchObject({ binaryPath: "elsewhere" });
+        } else if (outcome === "remove") {
+          expect(savedA).toBeUndefined();
+        } else {
+          expect(savedA?.config).toMatchObject({ binaryPath: customBinaryPath });
+        }
+        expect(yield* fs.readFileString(customBinaryPath)).toBe("original");
+      }).pipe(Effect.provide(ServerSettings.layerTest()), Effect.scoped),
+  );
+
+  it.effect.each(["unsupported", "driver", "instance"] as const)(
+    "keeps a custom binary manual when managed updates are blocked by %s",
+    (reason) =>
+      Effect.gen(function* () {
+        const installation = yield* CodexInstallation.CodexInstallation;
+        const instance = yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex-test"),
+          displayName: undefined,
+          enabled: false,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), binaryPath: "custom-codex" },
+        }).pipe(
+          Effect.provideService(CodexInstallation.CodexInstallation, {
+            ...installation,
+            installManagedLatest:
+              reason === "unsupported" ? null : () => Effect.die("unexpected install"),
+          }),
+        );
+        const capabilities = yield* instance.snapshot.resolveMaintenance();
+        expect(capabilities.update).toBeNull();
+        expect(capabilities.managedUpdate).toBeUndefined();
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest(
+            {},
+            {
+              organization: "Acme",
+              lockedSettings:
+                reason === "instance" ? ["providerInstances.codex-test.config.binaryPath"] : [],
+              limits: {
+                providers: {
+                  lockedInstanceFields: {
+                    [CodexDriver.driverKind]: reason === "driver" ? ["config.binaryPath"] : [],
+                  },
+                },
+              },
+            },
+          ),
+        ),
+      ),
+  );
+
+  it.effect("runs the standalone updater against the shared home, not the shadow home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs
+        .makeTempDirectoryScoped({ prefix: "t3-codex-driver-" })
+        .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
+      const sharedHome = path.join(tempDir, "codex-home");
+      const shadowHome = path.join(tempDir, "codex-shadow");
+      const binaryPath = path.join(
+        sharedHome,
+        "packages",
+        "standalone",
+        "bin",
+        windowsHost ? "codex.exe" : "codex",
+      );
+      yield* fs.makeDirectory(path.dirname(binaryPath), { recursive: true });
+      yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
+      yield* fs.chmod(binaryPath, 0o755);
+
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("codex-shadow"),
+        displayName: "Codex test",
+        enabled: false,
+        environment: [],
+        config: {
+          ...CodexDriver.defaultConfig(),
+          binaryPath,
+          homePath: sharedHome,
+          shadowHomePath: shadowHome,
+        },
+      });
+
+      const capabilities = yield* instance.snapshot.resolveMaintenance();
+      expect(capabilities.managedUpdate).toBeUndefined();
+      expect(capabilities.update).toMatchObject({
+        executable: binaryPath,
+        args: ["update"],
+        lockKey: "codex-native",
+        env: { CODEX_HOME: sharedHome },
+      });
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
   );
 
   it.effect("points a shadow home's bundled marketplace at the shadow CODEX_HOME", () =>
@@ -549,7 +879,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
 
   for (const fixture of [
     {
-      name: "leaves mise npm-backend installations manual-only",
+      name: "uses the managed fallback for mise npm-backend installations",
       installSegments: ["mise", "installs", "npm-openai-codex", "0.110.0"],
       npmOwned: false,
     },
@@ -600,8 +930,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
           },
         });
 
-        const update = (yield* instance.snapshot.resolveMaintenance()).update;
+        const { update, managedUpdate } = yield* instance.snapshot.resolveMaintenance();
         if (fixture.npmOwned) {
+          expect(managedUpdate).toBeUndefined();
           expect(update).toMatchObject({
             executable: "npm",
             args: [
@@ -615,6 +946,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
           });
         } else {
           expect(update).toBeNull();
+          expect(managedUpdate?.switchInstanceId).toBe(instance.instanceId);
         }
       }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn)),
     );
@@ -713,7 +1045,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
         status: "current",
         currentVersion: "0.153.4",
         latestVersion: "0.153.4",
-        canUpdate: false,
+        canUpdate: true,
       });
       expect(capabilities.update).toBeNull();
     }),
@@ -731,7 +1063,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
         displayName: "Codex auth watch",
         enabled: true,
         environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        // Keep a host's npm .cmd shim from folding the mock's arguments into a shell command.
+        config: {
+          ...CodexDriver.defaultConfig(),
+          binaryPath: "codex-probe-fixture.exe",
+          homePath: codexHome,
+        },
       }).pipe(
         // OS watchers can miss events written right after they start, so the test supplies them.
         Effect.provideService(FileSystem.FileSystem, {
@@ -787,7 +1124,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
         displayName: "Codex home change",
         enabled: true,
         environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        config: {
+          ...CodexDriver.defaultConfig(),
+          binaryPath: "codex-probe-fixture.exe",
+          homePath: codexHome,
+        },
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
@@ -851,7 +1192,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
         displayName: "Codex missing home",
         enabled: true,
         environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        config: {
+          ...CodexDriver.defaultConfig(),
+          binaryPath: "codex-probe-fixture.exe",
+          homePath: codexHome,
+        },
       }).pipe(
         Effect.provideService(CodexHomeParentWatcher, silentParentWatcher),
         Effect.provideService(FileSystem.FileSystem, {
