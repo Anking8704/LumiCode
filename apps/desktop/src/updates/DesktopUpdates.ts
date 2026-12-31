@@ -697,7 +697,12 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.retryMirrorDownload")(
           function* (error) {
-            if (!windowsFeed || !expected || currentFeed?.provider !== "github")
+            if (
+              !windowsFeed ||
+              !expected ||
+              currentFeed?.provider !== "github" ||
+              !error.canRetryOnMirror
+            )
               return yield* error;
             yield* logUpdaterWarning(
               "GitHub download failed; checking the same installer on LumiCode Pages",

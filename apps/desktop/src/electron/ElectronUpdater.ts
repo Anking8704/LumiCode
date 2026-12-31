@@ -1,5 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Runs the same shell command electron-updater would, without blocking.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import {
+  downloadFileWithParallelRanges,
+  ParallelDownloadError,
+  stripCrossOriginSensitiveHeaders,
+  type ParallelRangeFetcher,
+} from "@t3tools/shared/parallelDownload";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -10,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
+import type { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor.js";
 import { AppImageUpdater, autoUpdater, DebUpdater, MacUpdater } from "electron-updater";
 
 import {
@@ -19,6 +27,419 @@ import {
 } from "../updates/lumiCodeWindowsUpdate.ts";
 
 type AutoUpdater = typeof autoUpdater;
+type UpdateHttpExecutor = Pick<ElectronHttpExecutor, "download">;
+
+const MAX_ELECTRON_NET_REDIRECTS = 5;
+const LOCAL_FILESYSTEM_ERROR_CODES = new Set([
+  "EACCES",
+  "EBUSY",
+  "EISDIR",
+  "EMFILE",
+  "ENAMETOOLONG",
+  "ENFILE",
+  "ENOSPC",
+  "ENOTDIR",
+  "EPERM",
+  "EROFS",
+]);
+
+export interface ElectronNetIncomingMessage {
+  readonly statusCode: number;
+  readonly headers: Record<string, string | Array<string>>;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  once(event: "end", listener: () => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+  once(event: "aborted", listener: () => void): unknown;
+}
+
+export interface ElectronNetClientRequest {
+  once(
+    event: "redirect",
+    listener: (
+      statusCode: number,
+      method: string,
+      redirectUrl: string,
+      responseHeaders: Record<string, Array<string>>,
+    ) => void,
+  ): unknown;
+  once(event: "response", listener: (response: ElectronNetIncomingMessage) => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+  once(event: "abort", listener: () => void): unknown;
+  abort(): void;
+  end(): void;
+}
+
+export type ElectronNetRequestFn = (
+  options: Electron.ClientRequestConstructorOptions,
+) => ElectronNetClientRequest;
+
+function hasLocalFilesystemErrorCode(cause: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = cause;
+  while (current && typeof current === "object" && !visited.has(current)) {
+    visited.add(current);
+    const code = "code" in current ? (current as { readonly code?: unknown }).code : undefined;
+    if (typeof code === "string" && LOCAL_FILESYSTEM_ERROR_CODES.has(code)) {
+      return true;
+    }
+    current = "cause" in current ? (current as { readonly cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
+function toFilesystemError(cause: unknown, message: string, signal: AbortSignal): Error {
+  if (signal.aborted) {
+    return new ParallelDownloadError("ABORTED", "Download cancelled.", { cause });
+  }
+  if (cause instanceof ParallelDownloadError) return cause;
+  return new ParallelDownloadError("FILESYSTEM", cause instanceof Error ? cause.message : message, {
+    cause,
+  });
+}
+
+function shouldFallbackToNativeDownload(cause: unknown): boolean {
+  return (
+    cause instanceof ParallelDownloadError &&
+    (cause.code === "RANGE_FAILED" || cause.code === "NETWORK" || cause.code === "HTTP_STATUS")
+  );
+}
+
+function normalizeElectronResponseHeaders(
+  headers: Record<string, string | Array<string>>,
+): Record<string, string | undefined> {
+  const normalized: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    normalized[key.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
+  }
+  return normalized;
+}
+
+export function makeElectronNetRangeFetcher(
+  requestFn: ElectronNetRequestFn = Electron.net.request.bind(Electron.net),
+): ParallelRangeFetcher {
+  return async (initialUrl, { headers, signal, onResponse, onChunk }) => {
+    let currentUrl = new URL(initialUrl);
+    let currentHeaders = headers ? { ...headers } : undefined;
+
+    for (let hops = 0; hops <= MAX_ELECTRON_NET_REDIRECTS; hops++) {
+      if (signal.aborted) {
+        throw new ParallelDownloadError("ABORTED", "Download cancelled.", { cause: signal.reason });
+      }
+      if (currentUrl.protocol !== "https:") {
+        throw new ParallelDownloadError(
+          "NETWORK",
+          `Refusing non-HTTPS download URL: ${currentUrl.protocol}`,
+        );
+      }
+
+      const hopResult = await new Promise<
+        | { readonly kind: "done" }
+        | { readonly kind: "redirect"; readonly statusCode: number; readonly location: string }
+      >((resolve, reject) => {
+        let settled = false;
+        let responseStarted = false;
+        let failResponse: ((error: unknown) => void) | null = null;
+        const finishResolve = (
+          value:
+            | { readonly kind: "done" }
+            | { readonly kind: "redirect"; readonly statusCode: number; readonly location: string },
+        ) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        };
+        const finishReject = (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        };
+
+        const req = requestFn({
+          method: "GET",
+          url: currentUrl.toString(),
+          redirect: "manual",
+          ...(currentHeaders ? { headers: currentHeaders } : {}),
+        });
+
+        const failActiveOrSettle = (error: unknown) => {
+          if (settled) return;
+          if (responseStarted && failResponse) {
+            failResponse(error);
+            return;
+          }
+          finishReject(error);
+        };
+
+        const onAbort = () => {
+          if (settled) return;
+          req.abort();
+          failActiveOrSettle(
+            signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."),
+          );
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+
+        req.once("redirect", (statusCode, _method, redirectUrl) => {
+          // Leaving followRedirect() uncalled cancels the underlying hop; mark settled first
+          // so Electron's follow-up "Redirect was cancelled" error is ignored while we re-issue
+          // the validated next hop with cross-origin sensitive headers stripped.
+          finishResolve({ kind: "redirect", statusCode, location: redirectUrl });
+        });
+
+        req.once("error", (error) => {
+          if (settled) return;
+          if (signal.aborted) {
+            failActiveOrSettle(
+              signal.reason ??
+                new ParallelDownloadError("ABORTED", "Download cancelled.", { cause: error }),
+            );
+            return;
+          }
+          failActiveOrSettle(new ParallelDownloadError("NETWORK", error.message, { cause: error }));
+        });
+
+        req.once("abort", () => {
+          if (settled) return;
+          if (signal.aborted) {
+            failActiveOrSettle(
+              signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."),
+            );
+            return;
+          }
+          failActiveOrSettle(new ParallelDownloadError("NETWORK", "Download request was aborted."));
+        });
+
+        req.once("response", (response) => {
+          if (settled) {
+            req.abort();
+            return;
+          }
+          responseStarted = true;
+
+          const queue: Array<Uint8Array> = [];
+          let ended = false;
+          let streamError: unknown;
+          let wakeup: (() => void) | null = null;
+          const notify = () => {
+            const fn = wakeup;
+            wakeup = null;
+            fn?.();
+          };
+          failResponse = (error: unknown) => {
+            streamError ??= error;
+            // Drop unread buffered chunks so cancellation or disconnect stops immediately after
+            // any currently executing onResponse/onChunk settles.
+            queue.length = 0;
+            notify();
+          };
+
+          // Electron requires 'end' to be attached before 'data'.
+          response.once("end", () => {
+            ended = true;
+            notify();
+          });
+          response.once("error", (error) => {
+            failResponse?.(new ParallelDownloadError("NETWORK", error.message, { cause: error }));
+          });
+          response.once("aborted", () => {
+            failResponse?.(
+              signal.aborted
+                ? (signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."))
+                : new ParallelDownloadError("NETWORK", "Download response was aborted."),
+            );
+          });
+          response.on("data", (chunk) => {
+            if (settled || streamError !== undefined || signal.aborted) return;
+            if (chunk.byteLength > 0) {
+              queue.push(chunk);
+              notify();
+            }
+          });
+
+          void (async () => {
+            try {
+              if (signal.aborted) {
+                req.abort();
+                finishReject(
+                  signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."),
+                );
+                return;
+              }
+              const shouldRead = await onResponse({
+                status: response.statusCode,
+                headers: normalizeElectronResponseHeaders(response.headers),
+                url: currentUrl.toString(),
+              });
+              if (!shouldRead) {
+                if (signal.aborted) {
+                  finishReject(
+                    signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."),
+                  );
+                } else if (streamError !== undefined) {
+                  finishReject(streamError);
+                } else {
+                  finishResolve({ kind: "done" });
+                }
+                req.abort();
+                return;
+              }
+              while (true) {
+                if (signal.aborted) {
+                  req.abort();
+                  finishReject(
+                    signal.reason ?? new ParallelDownloadError("ABORTED", "Download cancelled."),
+                  );
+                  return;
+                }
+                if (streamError !== undefined) {
+                  finishReject(streamError);
+                  return;
+                }
+                if (queue.length > 0) {
+                  const chunk = queue.shift()!;
+                  await onChunk(chunk);
+                  continue;
+                }
+                if (ended) {
+                  finishResolve({ kind: "done" });
+                  return;
+                }
+                await new Promise<void>((wake) => {
+                  wakeup = wake;
+                });
+              }
+            } catch (error) {
+              req.abort();
+              finishReject(error);
+            }
+          })();
+        });
+
+        req.end();
+      });
+
+      if (hopResult.kind === "done") return;
+
+      if (!hopResult.location || hops === MAX_ELECTRON_NET_REDIRECTS) {
+        throw new ParallelDownloadError(
+          "HTTP_STATUS",
+          `Redirect failed (${hopResult.statusCode}).`,
+          {
+            httpStatus: hopResult.statusCode,
+          },
+        );
+      }
+      const nextUrl = new URL(hopResult.location, currentUrl);
+      currentHeaders = stripCrossOriginSensitiveHeaders(currentHeaders, currentUrl, nextUrl);
+      currentUrl = nextUrl;
+    }
+  };
+}
+
+export function wrapHttpExecutorWithParallelDownload(
+  executor: UpdateHttpExecutor,
+  rangeFetcher: ParallelRangeFetcher,
+  warn: (message: string) => void,
+): UpdateHttpExecutor["download"] {
+  const originalDownload = executor.download;
+  const fetcher: ParallelRangeFetcher = (url, request) =>
+    rangeFetcher(url, {
+      ...request,
+      onResponse: (response) => {
+        // The native executor owns single-stream retries. Stop before consuming a full 200 body.
+        if (response.status === 200 || response.status === 416) {
+          throw new ParallelDownloadError("RANGE_FAILED", "Installer server declined ranges.");
+        }
+        return request.onResponse(response);
+      },
+    });
+
+  return async (url, destination, options) => {
+    const { sha512, cancellationToken } = options;
+    if (!sha512 || url.protocol !== "https:" || /\.(?:blockmap|ya?ml)$/iu.test(url.pathname)) {
+      return originalDownload.call(executor, url, destination, options);
+    }
+    const temporary = `${destination}.par.tmp`;
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries(options.headers ?? {})) {
+      if (value !== undefined && key.toLowerCase() !== "range") {
+        headers[key] = Array.isArray(value) ? value.join(", ") : String(value);
+      }
+    }
+    const transfer = async (signal: AbortSignal) => {
+      try {
+        await NodeFSP.rm(temporary, { force: true });
+      } catch (cause) {
+        throw toFilesystemError(cause, "Could not clean stale temporary installer file.", signal);
+      }
+      let lastTransferred = 0;
+      await downloadFileWithParallelRanges({
+        url: url.href,
+        destinationPath: temporary,
+        maxBytes: 4 * 1024 ** 3,
+        expectedHash: { algorithm: "sha512", digest: sha512, encoding: "base64" },
+        headers,
+        signal,
+        fetcher,
+        onProgress: ({ downloadedBytes: transferred, totalBytes, bytesPerSecond }) => {
+          const total = totalBytes ?? 0;
+          options.onProgress?.({
+            total,
+            transferred,
+            delta: transferred - lastTransferred,
+            percent: total > 0 ? (100 * transferred) / total : 0,
+            bytesPerSecond: Math.round(bytesPerSecond),
+          });
+          lastTransferred = transferred;
+        },
+      });
+      try {
+        signal.throwIfAborted();
+        await NodeFSP.rm(destination, { force: true });
+        signal.throwIfAborted();
+        await NodeFSP.rename(temporary, destination);
+        return destination;
+      } catch (cause) {
+        throw toFilesystemError(cause, "Could not move verified installer into place.", signal);
+      } finally {
+        await NodeFSP.rm(temporary, { force: true }).catch(() => {});
+      }
+    };
+    let pending: Promise<string> | undefined;
+    try {
+      // Use the updater's own CancellationError so its instanceof check emits update-cancelled.
+      return await cancellationToken.createPromise<string>((resolve, reject, onCancel) => {
+        const controller = new AbortController();
+        onCancel(() => controller.abort());
+        pending = transfer(controller.signal);
+        pending.then(resolve, reject);
+      });
+    } catch (cause) {
+      if (cancellationToken.cancelled) {
+        await pending?.catch(() => {});
+        throw cause;
+      }
+      if (!shouldFallbackToNativeDownload(cause)) throw cause;
+      warn("Parallel installer download unavailable. Retrying with the native updater.");
+      return originalDownload.call(executor, url, destination, options);
+    }
+  };
+}
+
+let wrappedExecutor: UpdateHttpExecutor | undefined;
+function enableWindowsParallelDownload() {
+  const { httpExecutor } = autoUpdater as AutoUpdater & { httpExecutor?: UpdateHttpExecutor };
+  if (!httpExecutor || httpExecutor === wrappedExecutor) return;
+  httpExecutor.download = wrapHttpExecutorWithParallelDownload(
+    httpExecutor,
+    makeElectronNetRangeFetcher(Electron.net.request.bind(Electron.net)),
+    (message) => autoUpdater.logger?.warn(message),
+  );
+  wrappedExecutor = httpExecutor;
+}
+
 type SpawnLog = (cmd: string, args?: Array<string>, ...rest: Array<unknown>) => Promise<boolean>;
 
 // Electron holds the AppImage runtime's keepalive pipe and some files without O_CLOEXEC; a
@@ -163,6 +584,21 @@ export class ElectronUpdaterDownloadUpdateError extends Schema.TaggedError<Elect
     cause: Schema.Defect(),
   },
 ) {
+  get canRetryOnMirror(): boolean {
+    const cause = this.cause;
+    return !(
+      (cause instanceof Error && cause.constructor.name === "CancellationError") ||
+      (cause instanceof ParallelDownloadError &&
+        (cause.code === "ABORTED" ||
+          cause.code === "CHECKSUM_MISMATCH" ||
+          cause.code === "SIZE_EXCEEDED" ||
+          cause.code === "SIZE_MISMATCH" ||
+          cause.code === "FILESYSTEM")) ||
+      (cause instanceof Error && "code" in cause && cause.code === "ERR_CHECKSUM_MISMATCH") ||
+      hasLocalFilesystemErrorCode(cause)
+    );
+  }
+
   override get message(): string {
     return `Electron updater failed to download the update on channel ${this.channel ?? "default"}.`;
   }
@@ -361,10 +797,14 @@ export const make = ElectronUpdater.of({
       catch: (cause) => new ElectronUpdaterCheckForUpdatesError({ channel, cause }),
     });
   }),
-  downloadUpdate: Effect.suspend(() => {
+  downloadUpdate: Effect.gen(function* () {
     const channel = autoUpdater.channel;
-    return Effect.tryPromise({
-      try: () => autoUpdater.downloadUpdate(),
+    const platform = yield* HostProcess.Platform;
+    return yield* Effect.tryPromise({
+      try: () => {
+        if (platform === "win32") enableWindowsParallelDownload();
+        return autoUpdater.downloadUpdate();
+      },
       catch: (cause) => new ElectronUpdaterDownloadUpdateError({ channel, cause }),
     }).pipe(Effect.asVoid);
   }),

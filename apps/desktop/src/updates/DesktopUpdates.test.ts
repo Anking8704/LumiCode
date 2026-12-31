@@ -14,6 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { LUMICODE_GITHUB_FEED, LUMICODE_PAGES_FEED } from "@t3tools/shared/lumicodeUpdates";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
+import { ParallelDownloadError } from "@t3tools/shared/parallelDownload";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -1043,6 +1044,47 @@ describe("DesktopUpdates in packaged LumiCode builds", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect(
+    "does not try a mirror after cancellation, checksum, size, or local filesystem failures",
+    () =>
+      Effect.gen(function* () {
+        class CancellationError extends Error {}
+        for (const cause of [
+          new CancellationError(),
+          new ParallelDownloadError("CHECKSUM_MISMATCH", "Mismatched installer"),
+          new ParallelDownloadError("SIZE_EXCEEDED", "Installer exceeded max size"),
+          new ParallelDownloadError("SIZE_MISMATCH", "Installer size mismatch"),
+          new ParallelDownloadError("FILESYSTEM", "Disk full", {
+            cause: Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }),
+          }),
+          Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
+          Object.assign(new Error("Mismatched installer"), { code: "ERR_CHECKSUM_MISMATCH" }),
+        ]) {
+          const harness = makeHarness({
+            ...github,
+            checkForUpdates: Effect.sync(() => {
+              harness.emit("update-available", installer);
+              return installer;
+            }),
+            downloadUpdate: Effect.fail(
+              new ElectronUpdater.ElectronUpdaterDownloadUpdateError({ channel: "latest", cause }),
+            ),
+          });
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const updates = yield* DesktopUpdates.DesktopUpdates;
+              yield* updates.configure;
+              yield* updates.check("menu");
+              const result = yield* updates.download;
+              assert.isFalse(result.completed);
+              assert.equal(harness.downloadCount(), 1);
+              assert.deepEqual(harness.feedUrls(), [LUMICODE_GITHUB_FEED]);
+            }),
+          ).pipe(Effect.provide(harness.layer));
+        }
+      }),
+  );
 
   it.effect("only retries the pinned installer and never runs a tampered cache entry", () =>
     Effect.gen(function* () {

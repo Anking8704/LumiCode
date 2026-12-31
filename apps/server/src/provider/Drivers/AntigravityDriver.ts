@@ -14,7 +14,6 @@ import {
   homebrewOwnershipFromCommandPath,
   isNixStoreCommandPath,
   makeManualOnlyProviderMaintenanceCapabilities,
-  makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -138,42 +137,6 @@ const manualAntigravityMaintenance = makeManualOnlyProviderMaintenanceCapabiliti
   packageName: null,
 });
 
-// The runner extends the host env, so the key must be present as undefined to be removed.
-function antigravityPathUpdateEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const next: NodeJS.ProcessEnv = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: undefined };
-  for (const key of [...Object.keys(env), ...Object.keys(process.env)]) {
-    if (key.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE") next[key] = undefined;
-  }
-  return next;
-}
-
-function antigravityPathMaintenanceCapabilities(input: {
-  readonly executablePath: string;
-  readonly latestVersion: string | null;
-  readonly lookupLatestVersion: Effect.Effect<string | null>;
-  readonly env: NodeJS.ProcessEnv;
-  readonly platform: NodeJS.Platform;
-  readonly path: Pick<Path.Path, "dirname">;
-}): ProviderMaintenanceCapabilities {
-  return {
-    ...makeProviderMaintenanceCapabilities({
-      provider: DRIVER,
-      packageName: null,
-      updateExecutable: input.executablePath,
-      updateArgs: ["update"],
-      updateLockKey: `${DRIVER}-path:${normalizeCommandPath(input.executablePath)}`,
-      updateCommand: "agy update",
-      platform: input.platform,
-      env: antigravityPathUpdateEnv(input.env),
-      progressWatchDirectory: input.path.dirname(input.executablePath),
-      latestVersion: input.latestVersion,
-      lookupLatestVersion: input.lookupLatestVersion,
-    }),
-    latestVersionCacheKey: `${DRIVER}-cli-manifest`,
-    requireVerifiedLatestVersion: true,
-  };
-}
-
 function isAntigravityOfficialStandalonePath(input: {
   readonly realCommandPath: string;
   readonly platform: NodeJS.Platform;
@@ -206,14 +169,12 @@ function isAntigravityOfficialStandalonePath(input: {
   ].some((candidate) => input.realCommandPath === candidate);
 }
 
-// Prove standalone ownership before offering `agy update`; leave package-managed, wrapped,
-// read-only, or non-standard PATH installs manual-only.
+// Only a writable official standalone install can be replaced directly.
 const resolveAntigravityPathMaintenance = Effect.fn(
   "AntigravityDriver.resolveAntigravityPathMaintenance",
 )(function* (input: {
   readonly executablePath: string;
-  readonly latestVersion: string | null;
-  readonly lookupLatestVersion: Effect.Effect<string | null>;
+  readonly installation: AntigravityInstallation.AntigravityInstallation["Service"];
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
   readonly userHome: string;
@@ -283,17 +244,19 @@ const resolveAntigravityPathMaintenance = Effect.fn(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   );
-  if (!writable) {
-    return manual(realCommandPath);
-  }
-  return antigravityPathMaintenanceCapabilities({
-    executablePath: realCommandPath,
-    latestVersion: input.latestVersion,
-    lookupLatestVersion: input.lookupLatestVersion,
-    env: input.env,
-    platform: input.platform,
-    path: input.path,
-  });
+  if (!writable || !input.installation.supported) return manual(realCommandPath);
+  return {
+    ...manual(realCommandPath),
+    latestVersion: null,
+    lookupLatestVersion: input.installation.fetchChannelVersion,
+    latestVersionCacheKey: `${DRIVER}-cli-manifest`,
+    requireVerifiedLatestVersion: true,
+    managedUpdate: {
+      lockKey: `${DRIVER}-path:${normalizeCommandPath(realCommandPath)}`,
+      run: (onProgress) =>
+        input.installation.upgradeStandaloneExecutable(realCommandPath, onProgress),
+    },
+  };
 });
 
 interface AntigravityActiveObservation {
@@ -319,8 +282,6 @@ function antigravityManagedMaintenanceCapabilities(
   };
 }
 
-// Route advisories by whichever runtime T3 resolves: standalone PATH `agy` updates via
-// `agy update`, other PATH installs stay manual-only, and managed installs use the installer.
 function withVersionAdvisory(input: {
   readonly snapshot: ServerProvider;
   readonly state: ProviderInstallState | undefined;
@@ -534,17 +495,6 @@ export const AntigravityDriver: ProviderDriver<
             let lastReportedAt = 0;
             let lastReportedKey = "";
             let lastDownloadedBytes = 0;
-            const formatProgress = (state: ProviderInstallState): string | null => {
-              if (state.phase === "downloading" && state.downloadedBytes > 0) {
-                const downloadedMb = (state.downloadedBytes / (1024 * 1024)).toFixed(1);
-                if (state.totalBytes !== null && state.totalBytes > 0) {
-                  const totalMb = (state.totalBytes / (1024 * 1024)).toFixed(1);
-                  return `Downloading Antigravity (${downloadedMb} MB / ${totalMb} MB)`;
-                }
-                return `Downloading Antigravity (${downloadedMb} MB)`;
-              }
-              return state.message;
-            };
             const finished = yield* installation.changes.pipe(
               Stream.takeUntil(
                 (state) =>
@@ -558,7 +508,7 @@ export const AntigravityDriver: ProviderDriver<
                   ) {
                     return;
                   }
-                  const message = formatProgress(state);
+                  const message = state.message;
                   if (message === null) return;
                   const key = `${state.phase}:${message}`;
                   const isDownloadingBytes =
@@ -612,10 +562,7 @@ export const AntigravityDriver: ProviderDriver<
         if (resolved.value.source === "path") {
           return yield* resolveAntigravityPathMaintenance({
             executablePath: resolved.value.executablePath,
-            // Defer to the live channel lookup so a withdrawn or unreachable manifest cannot
-            // fall back to a stale cached version during one-click `agy update`.
-            latestVersion: null,
-            lookupLatestVersion: installation.fetchChannelVersion,
+            installation,
             env: processEnvironment,
             platform: hostPlatform,
             userHome,
@@ -1096,8 +1043,7 @@ export const AntigravityDriver: ProviderDriver<
         executable.source === "path"
           ? yield* resolveAntigravityPathMaintenance({
               executablePath: executable.executablePath,
-              latestVersion: null,
-              lookupLatestVersion: installation.fetchChannelVersion,
+              installation,
               env: processEnvironment,
               platform: hostPlatform,
               userHome,

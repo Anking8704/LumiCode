@@ -1541,9 +1541,9 @@ it.effect("refuses incompatible latest versions and unapproved or unpinnable tar
   );
 });
 
-it.effect(
-  "refuses unpinned updates when requireVerifiedLatestVersion lookup fails or is broken",
-  () => {
+it.effect.each(["command", "managed"])(
+  "refuses %s updates when requireVerifiedLatestVersion lookup fails or is broken",
+  (route) => {
     const calls: string[] = [];
     let channelVersion: string | null = null;
     const manifest: ModelManifest.ModelManifestData = {
@@ -1571,6 +1571,18 @@ it.effect(
           latestVersion: null,
           lookupLatestVersion: Effect.sync(() => channelVersion),
         }),
+        ...(route === "managed"
+          ? {
+              update: null,
+              managedUpdate: {
+                lockKey: "antigravity-path:/home/dev/.local/bin/agy",
+                run: () =>
+                  Effect.sync(() => {
+                    calls.push("managed");
+                  }),
+              },
+            }
+          : {}),
         latestVersionCacheKey: "antigravity-cli-manifest",
         requireVerifiedLatestVersion: true,
       };

@@ -20,6 +20,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as ChildProcess from "effect/process/ChildProcess";
+import { rangeDownloadFixture } from "../../testkit/rangeDownload.ts";
 
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -92,6 +94,8 @@ interface HarnessOptions {
   readonly baseDir?: string;
   readonly asset?: AntigravityCliReleaseAsset | null;
   readonly archive?: Buffer;
+  readonly ranges?: ReturnType<typeof rangeDownloadFixture>;
+  readonly onRequest?: (signal: AbortSignal) => void;
   readonly body?: Stream.Stream<Uint8Array> | undefined;
   readonly platform?: NodeJS.Platform;
   readonly arch?: NodeJS.Architecture;
@@ -193,7 +197,7 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
     }),
     Effect.provideService(
       HttpClient.HttpClient,
-      HttpClient.make((request) =>
+      HttpClient.make((request, _url, signal) =>
         Effect.suspend(() => {
           requests.push(request.url);
           if (request.url.includes("/manifests/")) {
@@ -212,6 +216,8 @@ const makeHarness = Effect.fn("test.makeAntigravityInstallation")(function* (
               );
             });
           }
+          options.onRequest?.(signal);
+          if (options.ranges) return Effect.succeed(options.ranges.respond(request, signal));
           if (options.connectTimeout) {
             return Effect.fail(
               new HttpClientError.HttpClientError({
@@ -266,6 +272,206 @@ const expectPreviousRelease = Effect.fn("test.expectPreviousAntigravityRelease")
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity installation", (it) => {
+  it.effect.each(["standalone", "managed"] as const)(
+    "downloads the %s Windows release using twelve concurrent verified ranges",
+    (kind) =>
+      Effect.gen(function* () {
+        const archive = Buffer.alloc(44 * 1024 * 1024 + 1);
+        archive.write("MZ-fixture");
+        archive[archive.length - 1] = 42;
+        const ranges = rangeDownloadFixture(archive);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "lumi-agy-range-" });
+        const target = path.join(baseDir, "agy.exe");
+        const node = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const renames: [string, string][] = [];
+        const { installation } = yield* makeHarness({
+          baseDir,
+          platform: "win32",
+          archive,
+          ranges,
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            rename: (from, to) => {
+              renames.push([from, to]);
+              return fs.rename(from, to);
+            },
+          }),
+          spawner: ChildProcessSpawner.make((command) => {
+            if (command._tag !== "StandardCommand") return Effect.die("Unexpected command");
+            expect(command.args).toEqual(["--version"]);
+            expect(command.options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+            expect(path.dirname(path.dirname(command.command))).toBe(baseDir);
+            expect(command.command).not.toBe(target);
+            return node.spawn(
+              ChildProcess.make(process.execPath, ["-p", JSON.stringify(assetVersion)]),
+            );
+          }),
+        });
+        if (kind === "standalone") {
+          yield* fs.writeFileString(target, "previous");
+          yield* fs.writeFileString(target + ".123.old", "obsolete");
+          yield* fs.writeFileString(target + ".1.5.0.old", "obsolete");
+          yield* fs.writeFileString(target + ".new", "partial");
+          yield* fs.writeFileString(target + ".notes", "keep");
+          const messages: string[] = [];
+          yield* installation.upgradeStandaloneExecutable(target, (message) =>
+            Effect.sync(() => {
+              messages.push(message);
+            }),
+          );
+          expect(renames[0]?.[0]).toBe(target);
+          expect(renames[0]?.[1]).toMatch(/agy\.exe\.\d+\.old$/u);
+          expect(renames[1]?.[1]).toBe(target);
+          expect((yield* fs.readDirectory(baseDir)).toSorted()).toEqual([
+            "agy.exe",
+            "agy.exe.notes",
+          ]);
+          expect(Number((yield* fs.stat(target)).size)).toBe(archive.length);
+          expect(
+            messages.some(
+              (message) => message.includes("44.0 MB / 44.0 MB · ") && message.includes("MB/s"),
+            ),
+          ).toBe(true);
+        } else {
+          yield* installation.start;
+          expect(yield* terminalState(installation)).toMatchObject({
+            phase: "succeeded",
+            downloadedBytes: archive.length,
+            totalBytes: archive.length,
+          });
+        }
+        expect(ranges.ranges).toHaveLength(12);
+        expect(ranges.peak()).toBe(12);
+        expect(ranges.live.size).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "extracts the verified single-member POSIX archive and replaces agy by one rename",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const node = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "lumi-posix-agy-" });
+        const target = path.join(baseDir, "agy");
+        yield* fs.writeFileString(target, "previous", { mode: 0o755 });
+        const renames: string[] = [];
+        const { installation } = yield* makeHarness({
+          baseDir,
+          platform: "linux",
+          archive: cliTarball,
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            rename: (from, to) => {
+              renames.push(to);
+              return fs.rename(from, to);
+            },
+          }),
+          spawner: ChildProcessSpawner.make((command) =>
+            command._tag === "StandardCommand" && command.args[0] === "--version"
+              ? node.spawn(
+                  ChildProcess.make(process.execPath, ["-p", JSON.stringify(assetVersion)]),
+                )
+              : node.spawn(command),
+          ),
+        });
+        yield* installation.upgradeStandaloneExecutable(target, () => Effect.void);
+        expect(renames).toEqual([target]);
+        expect(yield* fs.readFileString(target)).toBe(serverContents);
+        if (hostPlatform !== "win32") expect((yield* fs.stat(target)).mode & 0o777).toBe(0o755);
+      }),
+  );
+
+  it.effect.each(["checksum", "version", "rename", "cancel", "stale", "withdrawn"] as const)(
+    "preserves the standalone executable and releases staging on %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const node = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "lumi-agy-update-" });
+        const target = path.join(baseDir, "agy.exe");
+        yield* fs.writeFileString(target, "previous");
+        let probes = 0;
+        let manifests = 0;
+        let restored = false;
+        let requestSignal: AbortSignal | undefined;
+        const entered = yield* Deferred.make<void>();
+        const { installation, requests } = yield* makeHarness({
+          baseDir,
+          platform: "win32",
+          native: true,
+          nativeVersion: scenario === "withdrawn" ? "1.5.0" : "1.5.7",
+          nativeManifest: (manifest) => {
+            manifests++;
+            if (scenario === "stale" && manifests === 2) return {};
+            return scenario === "checksum" ? { ...manifest, sha512: "0".repeat(128) } : manifest;
+          },
+          onRequest: (signal) => {
+            requestSignal = signal;
+          },
+          body:
+            scenario === "cancel"
+              ? Stream.concat(
+                  Stream.make(Buffer.from("MZ")),
+                  Stream.fromEffect(
+                    Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+                  ),
+                )
+              : undefined,
+          spawner: ChildProcessSpawner.make(() => {
+            probes++;
+            return node.spawn(
+              ChildProcess.make(process.execPath, [
+                "-p",
+                JSON.stringify(scenario === "version" ? "1.5.6" : "1.5.7"),
+              ]),
+            );
+          }),
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            rename: (from, to) => {
+              if (scenario === "rename" && to === target) {
+                if (from.endsWith(".old")) restored = true;
+                else
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: to,
+                    }),
+                  );
+              }
+              return fs.rename(from, to);
+            },
+          }),
+        });
+        if (scenario === "stale") expect(yield* installation.fetchChannelVersion).toBe("1.5.7");
+        const upgrade = installation.upgradeStandaloneExecutable(target, () => Effect.void);
+        if (scenario === "cancel") {
+          const fiber = yield* upgrade.pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* Fiber.interrupt(fiber);
+          expect(requestSignal?.aborted).toBe(true);
+        } else {
+          const error = yield* upgrade.pipe(Effect.flip);
+          if (scenario === "checksum") expect(error.message).toContain("checksum");
+          if (scenario === "version") expect(error.message).toContain("wrong version");
+          if (scenario === "rename") expect(restored).toBe(true);
+          if (scenario === "stale" || scenario === "withdrawn") {
+            expect(requests.every((url) => url.includes("/manifests/"))).toBe(true);
+          }
+        }
+        expect(probes).toBe(scenario === "version" || scenario === "rename" ? 1 : 0);
+        expect(yield* fs.readFileString(target)).toBe("previous");
+        expect(yield* fs.readDirectory(baseDir)).toEqual(["agy.exe"]);
+      }),
+  );
+
   it.effect.each([...new Set(["win32", hostPlatform])] as NodeJS.Platform[])(
     "replaces a managed runtime from before the Antigravity CLI on %s",
     (platform) =>

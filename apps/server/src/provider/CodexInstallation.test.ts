@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import * as ModelManifest from "./ModelManifest.ts";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { gitForWindowsBash, resolveCommandPath } from "@t3tools/shared/shell";
+import { rangeDownloadFixture } from "../../testkit/rangeDownload.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +24,10 @@ import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as CodexInstallation from "./CodexInstallation.ts";
 
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+const linkLauncher = (fs: FileSystem.FileSystem, target: string, link: string) =>
+  windowsHost ? fs.link(target, link) : fs.symlink(target, link);
+
 const archive = Buffer.from(
   "H4sIAAAAAAAC/+3W0W6DIBQGYB/FcD0sKNSkD7J7aom6tmAQtzXL3n3QZM3qdWVt+n8XoCckJp78wLY3q8bu9Ge2HBbUUp7nYD4H8s9zrNdSsCxnWQLT6JULn8ye09K9h/u2/c0/jSM9xqGzo0+bf3Gdf15WQiD/Kdy61/CA+z8dlO9Wrv2387+c5Z9VZY38p7BY0+Gh8t/sVauLt9Ga9Pnnop7ln1e4/6fxRQ7qZCf/qt3YW0M2OX/JyfvljbCCy3XBSaiGH9VqH4tKuaZbC6qG4aDpTrmP3sQV2nh3Gmxvzqsud0vyjaABAAAAAAAAAAAAAAAk8gOq19rvACgAAA==",
   "base64",
@@ -38,6 +44,7 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     manifestCurrent?: Effect.Effect<ModelManifest.ModelManifestData>;
     body?: Stream.Stream<Uint8Array, HttpClientError.HttpClientError>;
     downloadStatus?: number;
+    ranges?: ReturnType<typeof rangeDownloadFixture>;
     baseDir?: string;
     local?: { version: string; appServerFails?: boolean; versionFails?: boolean };
     platform?: NodeJS.Platform;
@@ -52,8 +59,14 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
   const fs = yield* FileSystem.FileSystem;
   const baseDir =
     input.baseDir ?? (yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-install-test-" }));
-  const localDirectory = `${baseDir}/local`;
-  const localBinaryPath = `${localDirectory}/codex${input.platform === "win32" ? ".exe" : ""}`;
+  const path = yield* Path.Path;
+  const localDirectory = path.join(baseDir, "local");
+  const localBinaryPath = path.join(
+    localDirectory,
+    input.platform === "win32" ? "codex.exe" : "codex",
+  );
+  // A simulated Darwin PATH splits a Windows drive letter at the colon.
+  const pathEntry = windowsHost ? localDirectory.slice(2) : localDirectory;
   const probeLog = `${baseDir}/local-probes.txt`;
   // A restarted harness on the same baseDir keeps the existing binary, and with it its fingerprint.
   if (input.local && !(yield* fs.exists(localBinaryPath))) {
@@ -102,7 +115,24 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
           : fs.rename(from, to),
       ),
   };
-  const spawner = input.spawner ?? (yield* ChildProcessSpawner.ChildProcessSpawner);
+  const node = input.spawner ?? (yield* ChildProcessSpawner.ChildProcessSpawner);
+  const bash =
+    windowsHost && input.local
+      ? gitForWindowsBash((yield* resolveCommandPath("git")) ?? "")
+      : undefined;
+  const spawner = bash
+    ? ChildProcessSpawner.make((command) =>
+        command._tag === "StandardCommand" && command.command === localBinaryPath
+          ? node.spawn(
+              ChildProcess.make(
+                bash,
+                [localBinaryPath.replaceAll("\\", "/"), ...command.args],
+                command.options,
+              ),
+            )
+          : node.spawn(command),
+      )
+    : node;
   const installation = yield* CodexInstallation.makeCodexInstallation({
     baseDir,
     releaseAsset: { ...asset, sha256 },
@@ -119,17 +149,24 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
     Effect.provideService(HostProcess.Platform, input.platform ?? "darwin"),
     Effect.provideService(HostProcess.Architecture, "arm64"),
     Effect.provideService(HostProcess.Environment, {
-      PATH: input.local ? localDirectory : "",
+      PATH: input.local ? pathEntry : "",
       SystemRoot: "C:\\Windows",
       ...input.environment,
     }),
     Effect.provideService(FileSystem.FileSystem, lockingFs),
+    Effect.provideService(Path.Path, {
+      ...path,
+      join: (first, ...rest) => path.join(first === pathEntry ? localDirectory : first, ...rest),
+    }),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(
       HttpClient.HttpClient,
-      HttpClient.make((request) =>
+      HttpClient.make((request, _url, signal) =>
         Effect.sync(() => {
           downloads++;
+          if (input.ranges && request.url.endsWith(".tar.gz")) {
+            return input.ranges.respond(request, signal);
+          }
           const respond = input.responses?.[request.url];
           if (respond) return HttpClientResponse.fromWeb(request, respond());
           return Object.defineProperty(
@@ -269,7 +306,7 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
       `#!/bin/sh\n[ -f '${unavailable}' ] && exit 1\ncase "$1" in --version) printf 'codex-cli 0.156.1\\n';; esac\n`,
       { mode: 0o755 },
     );
-    yield* fs.symlink(payload, `${baseDir}/local/codex`);
+    yield* linkLauncher(fs, payload, `${baseDir}/local/codex`);
     const h = yield* makeHarness({ baseDir, local: { version: "0.156.1" } });
     expect((yield* h.installation.state).installedVersion).toBeNull();
 
@@ -284,7 +321,7 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each([{ layout: "npm bin symlink", persists: true }])(
+it.effect.each([{ layout: windowsHost ? "npm shim" : "npm bin symlink", persists: true }])(
   "re-probes a $layout Codex after a restart only when its payload can change",
   ({ layout, persists }) =>
     Effect.gen(function* () {
@@ -405,7 +442,7 @@ int main(int argc, char **argv) {
         );
         yield* h.fs.remove(h.localBinaryPath);
       }
-      yield* h.fs.symlink(launcher, h.localBinaryPath);
+      yield* linkLauncher(h.fs, launcher, h.localBinaryPath);
       expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
       expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
       expect(h.downloads()).toBe(0);
@@ -507,6 +544,24 @@ it.effect("rejects corrupted downloads without publishing a runtime", () =>
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("reports a timed-out Codex download and closes staging before publishing failure", () =>
+  Effect.gen(function* () {
+    const downloading = yield* Deferred.make<void>();
+    const body = Stream.fromEffect(
+      Deferred.succeed(downloading, undefined).pipe(Effect.andThen(Effect.never)),
+    );
+    const { installation, fs } = yield* makeHarness({ body });
+    yield* installation.start;
+    yield* Deferred.await(downloading);
+    yield* TestClock.adjust("45 minutes");
+    expect(yield* terminalState(installation)).toMatchObject({
+      phase: "failed",
+      message: expect.stringContaining("timed out"),
+    });
+    expect(yield* fs.readDirectory(installation.managedDirectory)).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("cancels an in-flight download and cleans the staging directory", () =>
   Effect.gen(function* () {
     const downloading = yield* Deferred.make<void>();
@@ -558,6 +613,56 @@ const upstreamResponses = (checksum: string) => ({
   [`${upstreamReleaseUrl}/codex-package-aarch64-apple-darwin.tar.gz`]: () =>
     new Response(upstreamArchive),
 });
+
+it.effect(
+  "prepares Codex in twelve concurrent ranges without activating the custom instance's release",
+  () =>
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const padded = Buffer.alloc(44 * 1024 * 1024 + 1);
+      upstreamArchive.copy(padded);
+      const ranges = rangeDownloadFixture(padded);
+      const checksum = Hex.encode(yield* digest.digest(Digest.sha256, padded).pipe(Effect.orDie));
+      const h = yield* makeHarness({ ranges, responses: upstreamResponses(checksum) });
+      const before = yield* h.installation.state;
+      const progress: string[] = [];
+      const result = yield* h.installation.installManagedLatest!((message) =>
+        Effect.sync(() => {
+          progress.push(message);
+        }),
+      ).pipe(Effect.scoped);
+      expect(result.version).toBe(upstreamVersion);
+      expect(ranges.ranges).toHaveLength(12);
+      expect(ranges.peak()).toBe(12);
+      expect(ranges.live.size).toBe(0);
+      expect(
+        progress.some(
+          (message) =>
+            message.startsWith("Downloading Codex (44.0 MB / 44.0 MB · ") &&
+            message.includes("MB/s"),
+        ),
+      ).toBe(true);
+      expect(yield* h.installation.state).toEqual(before);
+      expect(yield* h.fs.exists(`${h.installation.managedDirectory}/active.json`)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each([
+  { status: 503, bytes: archive, message: "HTTP 503" },
+  { status: 200, bytes: archive.subarray(1), message: "SHA-256" },
+  { status: 200, bytes: Buffer.concat([archive, Buffer.of(1)]), message: "exceeded" },
+])("rejects $message download failures before extracting Codex", ({ status, bytes, message }) =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({ downloadStatus: status, body: Stream.succeed(bytes) });
+    yield* h.installation.start;
+    expect(yield* terminalState(h.installation)).toMatchObject({
+      phase: "failed",
+      message: expect.stringContaining(message),
+    });
+    expect(h.downloads()).toBe(1);
+    expect(yield* h.fs.readDirectory(h.installation.managedDirectory)).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 it.effect.each(["valid", "wrong-version", "no-app-server"] as const)(
   "prepares the latest managed runtime without switching the shared active release: %s",

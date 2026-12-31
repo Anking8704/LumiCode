@@ -33,6 +33,10 @@
       "types": "./src/chinaProviders.ts",
       "import": "./src/chinaProviders.ts"
     },
+    "./parallelDownload": {
+      "types": "./src/parallelDownload.ts",
+      "import": "./src/parallelDownload.ts"
+    },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"

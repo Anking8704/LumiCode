@@ -18,6 +18,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { normalizeCommandPath } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -131,6 +132,7 @@ const makeTestInstallation = (
     latestVersionChanges: Stream.make(null),
     checkForUpdate: Effect.void,
     fetchChannelVersion: Effect.succeed(null),
+    upgradeStandaloneExecutable: () => Effect.die("unexpected standalone update"),
     invalidateUpdateCheck: Effect.void,
     remove: () => Effect.void,
     ...overrides,
@@ -261,6 +263,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const updateChecked = yield* Deferred.make<void>();
   let updateCheckInvalidations = 0;
   const installSteps = options.installSteps ?? [];
+  const upgradedPaths: string[] = [];
   const installation = makeTestInstallation(root, {
     state: SubscriptionRef.get(installState),
     changes:
@@ -272,6 +275,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     start: Effect.succeed(installSteps[0] ?? noManagedRuntime),
     checkForUpdate: Deferred.succeed(updateChecked, undefined).pipe(Effect.asVoid),
     fetchChannelVersion: SubscriptionRef.get(manifestVersion),
+    upgradeStandaloneExecutable: (file, onProgress) =>
+      Effect.sync(() => upgradedPaths.push(file)).pipe(
+        Effect.andThen(onProgress("Downloading Antigravity")),
+      ),
     invalidateUpdateCheck: Effect.sync(() => {
       updateCheckInvalidations += 1;
     }),
@@ -415,6 +422,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     installState,
     updateChecked,
     updateCheckInvalidations: () => updateCheckInvalidations,
+    upgradedPaths,
+    manifestVersion,
     acquisitions,
     releases,
     launches,
@@ -799,7 +808,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "routes outdated standalone PATH agy updates through agy update even when an older managed runtime exists",
+    "routes outdated standalone PATH updates to the selected executable even with a managed runtime",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -834,24 +843,15 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           currentVersion: "1.5.11",
           latestVersion: "1.5.18",
           canUpdate: true,
-          updateCommand: "agy update",
+          updateCommand: null,
         });
         const maintenance = yield* h.instance.snapshot.resolveMaintenance();
-        expect(maintenance.managedUpdate).toBeUndefined();
+        expect(maintenance.update).toBeNull();
         expect(maintenance.latestVersion).toBeNull();
         expect(maintenance.requireVerifiedLatestVersion).toBe(true);
         expect(yield* maintenance.lookupLatestVersion ?? Effect.succeed(null)).toBe("1.5.18");
-        expect(maintenance.update).toMatchObject({
-          executable: realStandalonePath,
-          args: ["update"],
-          command: "agy update",
-          progressWatchDirectory: path.dirname(realStandalonePath),
-        });
-        // Present as undefined so the runner's extendEnv spawn removes a host value.
-        expect(Object.hasOwn(maintenance.update?.env ?? {}, "AGY_CLI_DISABLE_AUTO_UPDATE")).toBe(
-          true,
-        );
-        expect(maintenance.update?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+        yield* maintenance.managedUpdate!.run(() => Effect.void);
+        expect(h.upgradedPaths).toEqual([realStandalonePath]);
 
         // A PATH agy at the manifest version stays current even if a newer managed build pins
         // installer state.version above the manifest.
@@ -875,7 +875,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect(
-    "attaches progressWatchDirectory for standalone PATH agy and reports byte progress for managed updates",
+    "uses a verified managed action for standalone PATH and forwards managed download speed",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -907,12 +907,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           managedVersionDirectory: null,
         };
         const pathMaintenance = yield* pathHarness.instance.snapshot.resolveMaintenance();
-        expect(pathMaintenance.update).toMatchObject({
-          executable: realStandalonePath,
-          args: ["update"],
-          command: "agy update",
-          progressWatchDirectory: path.dirname(realStandalonePath),
-        });
+        expect(pathMaintenance.update).toBeNull();
+        expect(pathMaintenance.managedUpdate?.lockKey).toBe(
+          `antigravity-path:${normalizeCommandPath(realStandalonePath)}`,
+        );
+        expect(pathMaintenance.latestVersionCacheKey).toBe("antigravity-cli-manifest");
+        expect(pathMaintenance.requireVerifiedLatestVersion).toBe(true);
+        expect(pathMaintenance.latestVersion).toBeNull();
+        const forwarded: string[] = [];
+        yield* pathMaintenance.managedUpdate!.run((message) =>
+          Effect.sync(() => {
+            forwarded.push(message);
+          }),
+        );
+        expect(pathHarness.upgradedPaths).toEqual([realStandalonePath]);
+        expect(forwarded).toEqual(["Downloading Antigravity"]);
+        yield* SubscriptionRef.set(pathHarness.manifestVersion, null);
+        expect(yield* pathMaintenance.lookupLatestVersion!).toBeNull();
+        yield* SubscriptionRef.set(pathHarness.manifestVersion, "1.5.0");
+        expect(yield* pathMaintenance.lookupLatestVersion!).toBe("1.5.0");
 
         const totalBytes = 100 * 1024 * 1024;
         const managedHarness = yield* makeHarness({
@@ -932,7 +945,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               phase: "downloading",
               downloadedBytes: 10 * 1024 * 1024,
               totalBytes,
-              message: "Downloading Antigravity.",
+              message: "Downloading Antigravity (10.0 MB / 100.0 MB · 10.0 MB/s)",
             },
             {
               ...outdatedManagedRuntime,
@@ -940,7 +953,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               phase: "downloading",
               downloadedBytes: totalBytes,
               totalBytes,
-              message: "Downloading Antigravity.",
+              message: "Downloading Antigravity (100.0 MB / 100.0 MB · 10.0 MB/s)",
             },
             {
               ...outdatedManagedRuntime,
@@ -969,8 +982,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             messages.push(message);
           }),
         );
-        expect(messages).toContain("Downloading Antigravity (10.0 MB / 100.0 MB)");
-        expect(messages).toContain("Downloading Antigravity (100.0 MB / 100.0 MB)");
+        expect(messages).toContain("Downloading Antigravity (10.0 MB / 100.0 MB · 10.0 MB/s)");
+        expect(messages).toContain("Downloading Antigravity (100.0 MB / 100.0 MB · 10.0 MB/s)");
         expect(messages).toContain("Checking Antigravity.");
       }),
   );
@@ -1119,6 +1132,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           skills: [],
         };
         const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([initialProvider]);
+        const firstProgress = yield* Deferred.make<void>();
         const mockRegistry: ProviderRegistry.ProviderRegistry["Service"] = {
           getProviders: Ref.get(providersRef),
           refresh: () => Ref.get(providersRef),
@@ -1147,6 +1161,12 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
                       })()
                   : candidate,
               ),
+            ).pipe(
+              Effect.tap(() =>
+                updateState?.message?.includes(" MB")
+                  ? Deferred.succeed(firstProgress, undefined)
+                  : Effect.void,
+              ),
             ),
           streamChanges: Stream.empty,
         };
@@ -1166,7 +1186,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const updateFiber = yield* runner
           .updateProvider({ provider: ProviderDriverKind.make("antigravity"), instanceId })
           .pipe(Effect.forkChild);
-        yield* Deferred.await(downloadEntered);
+        yield* Deferred.await(firstProgress);
         yield* TestClock.adjust("90 seconds");
         const settled = yield* Fiber.join(updateFiber);
         expect(settled.providers[0]?.updateState?.status).toBe("failed");
