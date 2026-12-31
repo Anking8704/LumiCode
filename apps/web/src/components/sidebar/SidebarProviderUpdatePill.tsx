@@ -11,7 +11,7 @@ import {
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { refreshDeadline, updateDeadline, withDeadline } from "~/lib/operationDeadline";
+import { providerUpdateDeadline, refreshDeadline, withDeadline } from "~/lib/operationDeadline";
 import {
   ArrowRightIcon,
   ChevronRightIcon,
@@ -226,7 +226,7 @@ export function SidebarProviderUpdatePill() {
     void Promise.allSettled(
       targets.map(async (target) => {
         const { environmentId, provider } = target;
-        const signal = updateDeadline();
+        const signal = providerUpdateDeadline();
         try {
           await withDeadline(
             updateProvider(

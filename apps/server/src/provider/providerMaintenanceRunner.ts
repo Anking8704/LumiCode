@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -48,9 +49,21 @@ const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 const UPDATE_OUTPUT_MAX_BYTES = 10_000;
 // Sample installer output because every progress update resends the provider list to all clients.
 const UPDATE_PROGRESS_INTERVAL = Duration.seconds(1);
+const UPDATE_PROGRESS_WATCH_INTERVAL = Duration.seconds(2);
 const UPDATE_PROGRESS_MAX_LENGTH = 200;
 // An installer may write for minutes without a line ending; only its tail matters.
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
+
+function joinWatchEntry(directory: string, entry: string): string {
+  if (directory.endsWith("/") || directory.endsWith("\\")) {
+    return `${directory}${entry}`;
+  }
+  return `${directory}${directory.includes("\\") ? "\\" : "/"}${entry}`;
+}
+
+function formatDownloadedMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export interface ProviderMaintenanceCommandResult {
   readonly stdout: string;
@@ -124,7 +137,9 @@ function readTimeout(value: string | undefined, fallback: number) {
 const withInstallerTimeouts = Effect.fn("ProviderMaintenanceRunner.withInstallerTimeouts")(
   function* <A, E, R>(run: (progress: Effect.Effect<void>) => Effect.Effect<A, E, R>) {
     const env = yield* HostProcess.Environment;
-    const total = readTimeout(env.LUMICODE_PROVIDER_UPDATE_TIMEOUT_MS, 300_000);
+    // Large standalone binaries (e.g. 320 MB agy.exe or 200 MB Codex) can legitimately take
+    // 10-25 minutes on cross-border connections while making continuous download progress.
+    const total = readTimeout(env.LUMICODE_PROVIDER_UPDATE_TIMEOUT_MS, 1_800_000);
     const idle = readTimeout(env.LUMICODE_PROVIDER_UPDATE_STALL_TIMEOUT_MS, 90_000);
     let lastActivity = yield* Clock.currentTimeMillis;
     const progress = Clock.currentTimeMillis.pipe(
@@ -169,6 +184,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly args: ReadonlyArray<string>;
     readonly env?: NodeJS.ProcessEnv;
     readonly homebrew: boolean;
+    readonly progressWatchDirectory?: string;
     readonly onProgress?: (line: string) => Effect.Effect<void>;
   }) {
     const collectCommandResult = Effect.fn("ProviderMaintenanceRunner.collectCommandResult")(
@@ -242,6 +258,60 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
             Effect.repeat(Schedule.spaced(UPDATE_PROGRESS_INTERVAL)),
             Effect.forkScoped,
           );
+        }
+        if (input.progressWatchDirectory) {
+          const watchDirectory = input.progressWatchDirectory;
+          const executableBase = (input.command.split(/[\\/]/).pop() ?? "").toLowerCase();
+          const executableStem = executableBase.replace(/\.(?:exe|cmd|bat)$/iu, "");
+          const isRelevantEntry = (entry: string) => {
+            const lower = entry.toLowerCase();
+            return (
+              lower.startsWith(".") ||
+              (executableStem.length > 0 && lower.startsWith(executableStem))
+            );
+          };
+          const snapshotSizes = Effect.gen(function* () {
+            const entries = yield* input.fileSystem
+              .readDirectory(watchDirectory)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            const sizes = new Map<string, number>();
+            for (const entry of entries) {
+              if (!isRelevantEntry(entry)) continue;
+              const info = yield* input.fileSystem
+                .stat(joinWatchEntry(watchDirectory, entry))
+                .pipe(Effect.option);
+              if (Option.isSome(info) && info.value.type === "File") {
+                sizes.set(entry, Number(info.value.size));
+              }
+            }
+            return sizes;
+          });
+          let previousSizes = yield* snapshotSizes;
+          let lastWatchLabel: string | null = null;
+          yield* Effect.gen(function* () {
+            while (true) {
+              yield* Effect.sleep(UPDATE_PROGRESS_WATCH_INTERVAL);
+              const currentSizes = yield* snapshotSizes;
+              let activeBytes: number | null = null;
+              for (const [entry, size] of currentSizes) {
+                const prior = previousSizes.get(entry);
+                if (prior !== size && size > 0) {
+                  activeBytes = Math.max(activeBytes ?? 0, size);
+                }
+              }
+              previousSizes = currentSizes;
+              if (activeBytes !== null) {
+                yield* progress;
+                if (onProgress) {
+                  const label = `Downloading update (${formatDownloadedMegabytes(activeBytes)})`;
+                  if (label !== lastWatchLabel) {
+                    lastWatchLabel = label;
+                    yield* Ref.set(pendingProgress, label);
+                  }
+                }
+              }
+            }
+          }).pipe(Effect.ignore, Effect.forkScoped);
         }
         const trackProgress = <E>(stream: Stream.Stream<Uint8Array, E>) => {
           const decoder = new TextDecoder();
@@ -459,6 +529,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
       onProgress,
       ...(update.env ? { env: update.env } : {}),
+      ...(update.progressWatchDirectory
+        ? { progressWatchDirectory: update.progressWatchDirectory }
+        : {}),
     });
   const siblingInstances = Effect.fn("ProviderMaintenanceRunner.siblingInstances")(function* (
     instanceId: ProviderInstanceId,

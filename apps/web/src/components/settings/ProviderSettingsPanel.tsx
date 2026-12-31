@@ -1,4 +1,4 @@
-import { refreshDeadline, updateDeadline, withDeadline } from "~/lib/operationDeadline";
+import { providerUpdateDeadline, refreshDeadline, withDeadline } from "~/lib/operationDeadline";
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -744,7 +744,7 @@ export function EnvironmentProviderSettings({
         return;
       }
       const controller = new AbortController();
-      const signal = AbortSignal.any([controller.signal, updateDeadline()]);
+      const signal = AbortSignal.any([controller.signal, providerUpdateDeadline()]);
       updatingInstanceIdsRef.current.set(candidate.instanceId, controller);
       setUpdatingProviderInstanceIds((previous) => new Set(previous).add(candidate.instanceId));
 
@@ -774,7 +774,6 @@ export function EnvironmentProviderSettings({
         }
       } catch {
         if (!controller.signal.aborted) {
-          void cancel();
           toastManager.add({ type: "error", title: gt`Update timed out. Try again.` });
         }
       } finally {

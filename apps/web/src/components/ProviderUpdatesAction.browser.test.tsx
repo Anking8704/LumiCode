@@ -275,3 +275,48 @@ it("Update all and Cancel target only pending provider instances even when the t
     gate.resolve();
   }
 });
+
+it("uses the 35-minute provider deadline and never sends server cancel when only the local deadline expires", async () => {
+  setup();
+  const id = state.environments[1]!.environmentId;
+  const gate = Promise.withResolvers<void>();
+  state.pending.set(id, gate.promise);
+  const requestedTimeouts: number[] = [];
+  const deadlineController = new AbortController();
+  const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    requestedTimeouts.push(ms);
+    return deadlineController.signal;
+  });
+  let updates!: ReturnType<typeof useProviderUpdates>;
+  function Probe() {
+    const next = useProviderUpdates();
+    useEffect(() => {
+      updates = next;
+    }, [next]);
+    return null;
+  }
+  try {
+    await using _screen = await render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <Probe />
+      </RegistryContext.Provider>,
+    );
+    const run = updates.updateAll({ quiet: true });
+    await Promise.resolve();
+    expect(requestedTimeouts).toEqual([35 * 60_000]);
+    expect(state.updateInputs).toEqual([
+      { provider: provider.driver, instanceId: provider.instanceId },
+    ]);
+    // Local wait deadline expiring must stop waiting without cancelling the running server update.
+    deadlineController.abort(new DOMException("Timed out", "TimeoutError"));
+    const results = await run;
+    expect(results).toHaveLength(1);
+    expect(results[0]?.result._tag).toBe("Failure");
+    expect(state.updateInputs).toEqual([
+      { provider: provider.driver, instanceId: provider.instanceId },
+    ]);
+  } finally {
+    timeoutSpy.mockRestore();
+    gate.resolve();
+  }
+});

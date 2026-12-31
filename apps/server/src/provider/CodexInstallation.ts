@@ -704,6 +704,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       const maxArchiveBytes = release.archiveBytes ?? UPSTREAM_MAX_ARCHIVE_BYTES;
       let downloadedBytes = 0;
       let lastProgressAt = yield* Clock.currentTimeMillis;
+      let reportedProgress = false;
       const response = yield* http
         .execute(HttpClientRequest.get(release.url))
         .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
@@ -718,7 +719,12 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
               );
             hash.update(chunk);
             const now = yield* Clock.currentTimeMillis;
-            if (now - lastProgressAt >= 250 || downloadedBytes === release.archiveBytes) {
+            if (
+              !reportedProgress ||
+              now - lastProgressAt >= 250 ||
+              downloadedBytes === release.archiveBytes
+            ) {
+              reportedProgress = true;
               lastProgressAt = now;
               if (hooks.onDownloadedBytes) yield* hooks.onDownloadedBytes(downloadedBytes);
             }
@@ -1035,9 +1041,29 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           else leases.delete(destination);
         }),
     );
+    let lastByteProgressAt = 0;
     return yield* prepareGate.withPermit(
       prepareRelease(release, {
         onPhase: (_phase, message) => onProgress(message),
+        onDownloadedBytes: (downloadedBytes) =>
+          Effect.gen(function* () {
+            if (downloadedBytes <= 0) return;
+            const now = yield* Clock.currentTimeMillis;
+            if (
+              lastByteProgressAt > 0 &&
+              now - lastByteProgressAt < 1_000 &&
+              downloadedBytes !== release.archiveBytes
+            ) {
+              return;
+            }
+            lastByteProgressAt = now;
+            const downloadedMb = (downloadedBytes / (1024 * 1024)).toFixed(1);
+            const message =
+              release.archiveBytes !== null && release.archiveBytes > 0
+                ? `Downloading Codex (${downloadedMb} MB / ${(release.archiveBytes / (1024 * 1024)).toFixed(1)} MB)`
+                : `Downloading Codex (${downloadedMb} MB)`;
+            yield* onProgress(message);
+          }),
       }),
     );
   });

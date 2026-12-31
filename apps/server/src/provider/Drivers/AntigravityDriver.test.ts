@@ -19,18 +19,25 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -46,6 +53,10 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import * as ModelManifest from "../ModelManifest.ts";
+import * as ProviderInstallationGate from "../ProviderInstallationGate.ts";
+import * as ProviderMaintenanceRunner from "../providerMaintenanceRunner.ts";
+import * as ProviderRegistry from "../ProviderRegistry.ts";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
@@ -834,6 +845,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           executable: realStandalonePath,
           args: ["update"],
           command: "agy update",
+          progressWatchDirectory: path.dirname(realStandalonePath),
         });
         // Present as undefined so the runner's extendEnv spawn removes a host value.
         expect(Object.hasOwn(maintenance.update?.env ?? {}, "AGY_CLI_DISABLE_AUTO_UPDATE")).toBe(
@@ -859,6 +871,311 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           status: "current",
           latestVersion: "1.5.18",
         });
+      }),
+  );
+
+  it.effect(
+    "attaches progressWatchDirectory for standalone PATH agy and reports byte progress for managed updates",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fakeRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-progress-" });
+        const standalonePath = windowsHost
+          ? path.join(fakeRoot, "agy", "bin", "agy.exe")
+          : path.join(fakeRoot, ".local", "bin", "agy");
+        yield* fs.makeDirectory(path.dirname(standalonePath), { recursive: true });
+        yield* fs.writeFileString(
+          standalonePath,
+          windowsHost ? "MZ-fake-agy" : "\x7fELF-fake-agy",
+          {
+            mode: 0o755,
+          },
+        );
+        const realStandalonePath = yield* fs.realPath(standalonePath);
+
+        const pathHarness = yield* makeHarness({
+          environment: windowsHost
+            ? [{ name: "LOCALAPPDATA", value: fakeRoot }]
+            : [{ name: "HOME", value: fakeRoot }],
+          installState: outdatedManagedRuntime,
+        });
+        pathHarness.controls.selected = {
+          executablePath: standalonePath,
+          source: "path",
+          version: "1.6.6",
+          managedVersionDirectory: null,
+        };
+        const pathMaintenance = yield* pathHarness.instance.snapshot.resolveMaintenance();
+        expect(pathMaintenance.update).toMatchObject({
+          executable: realStandalonePath,
+          args: ["update"],
+          command: "agy update",
+          progressWatchDirectory: path.dirname(realStandalonePath),
+        });
+
+        const totalBytes = 100 * 1024 * 1024;
+        const managedHarness = yield* makeHarness({
+          installState: outdatedManagedRuntime,
+          installSteps: [
+            {
+              ...outdatedManagedRuntime,
+              operationId: "op-bytes",
+              phase: "downloading",
+              downloadedBytes: 0,
+              totalBytes,
+              message: "Downloading Antigravity.",
+            },
+            {
+              ...outdatedManagedRuntime,
+              operationId: "op-bytes",
+              phase: "downloading",
+              downloadedBytes: 10 * 1024 * 1024,
+              totalBytes,
+              message: "Downloading Antigravity.",
+            },
+            {
+              ...outdatedManagedRuntime,
+              operationId: "op-bytes",
+              phase: "downloading",
+              downloadedBytes: totalBytes,
+              totalBytes,
+              message: "Downloading Antigravity.",
+            },
+            {
+              ...outdatedManagedRuntime,
+              operationId: "op-bytes",
+              phase: "verifying",
+              downloadedBytes: totalBytes,
+              totalBytes,
+              message: "Checking Antigravity.",
+            },
+            {
+              ...outdatedManagedRuntime,
+              operationId: "op-bytes",
+              phase: "succeeded",
+              installedVersion: "1.5.18",
+              downloadedBytes: totalBytes,
+              totalBytes,
+              message: null,
+            },
+          ],
+        });
+        const managedMaintenance = yield* managedHarness.instance.snapshot.resolveMaintenance();
+        expect(managedMaintenance.managedUpdate).toBeDefined();
+        const messages: string[] = [];
+        yield* managedMaintenance.managedUpdate!.run((message) =>
+          Effect.sync(() => {
+            messages.push(message);
+          }),
+        );
+        expect(messages).toContain("Downloading Antigravity (10.0 MB / 100.0 MB)");
+        expect(messages).toContain("Downloading Antigravity (100.0 MB / 100.0 MB)");
+        expect(messages).toContain("Checking Antigravity.");
+      }),
+  );
+
+  it.effect.each(["cancel", "stall", "shared-existing"] as const)(
+    "handles managed Antigravity update interruption cleanly for %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const digest = yield* Digest.Digest;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-cancel-" });
+        const oldBytes = new TextEncoder().encode("MZ-old-agy-1.5.10");
+        const newBytes = new TextEncoder().encode("MZ-new-agy-1.6.7");
+        const oldSha512 = Hex.encode(
+          yield* digest.digest(Digest.sha512, oldBytes).pipe(Effect.orDie),
+        );
+        const newSha512 = Hex.encode(
+          yield* digest.digest(Digest.sha512, newBytes).pipe(Effect.orDie),
+        );
+        const oldUrl =
+          "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.10-1/windows-x64/cli_windows_x64.exe";
+        const newUrl =
+          "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-2/windows-x64/cli_windows_x64.exe";
+        let manifestResponse = { version: "1.5.10", url: oldUrl, sha512: oldSha512 };
+        const downloadEntered = yield* Deferred.make<void>();
+        const releaseSecondChunk = yield* Deferred.make<void>();
+
+        const realInstallation = yield* AntigravityInstallation.makeAntigravityInstallation({
+          baseDir,
+          validate: () => Effect.void,
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.Architecture, "x64"),
+          Effect.provideService(HostProcess.Environment, { PATH: "" }),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make((request) =>
+              Effect.sync(() => {
+                if (request.url.endsWith("/windows_amd64.json")) {
+                  return HttpClientResponse.fromWeb(request, Response.json(manifestResponse));
+                }
+                if (request.url === oldUrl) {
+                  return HttpClientResponse.fromWeb(request, new Response(oldBytes));
+                }
+                return Object.defineProperty(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response(null, {
+                      status: 200,
+                      headers: { "content-length": String(newBytes.byteLength) },
+                    }),
+                  ),
+                  "stream",
+                  {
+                    value: Stream.concat(
+                      Stream.fromEffect(
+                        Deferred.succeed(downloadEntered, undefined).pipe(
+                          Effect.as(newBytes.subarray(0, 4)),
+                        ),
+                      ),
+                      Stream.fromEffect(
+                        Deferred.await(releaseSecondChunk).pipe(Effect.as(newBytes.subarray(4))),
+                      ),
+                    ),
+                  },
+                );
+              }),
+            ),
+          ),
+        );
+
+        const waitTerminal = realInstallation.changes.pipe(
+          Stream.filter((s) => ["succeeded", "failed", "cancelled"].includes(s.phase)),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+
+        // Seed 1.5.10 as the active managed installation.
+        yield* realInstallation.start;
+        expect((yield* waitTerminal).phase).toBe("succeeded");
+        expect((yield* realInstallation.resolve()).version).toBe("1.5.10");
+
+        // Advertise 1.6.7 so managedUpdate is available.
+        manifestResponse = { version: "1.6.7", url: newUrl, sha512: newSha512 };
+        yield* realInstallation.invalidateUpdateCheck;
+        yield* realInstallation.checkForUpdate;
+        expect((yield* realInstallation.state).version).toBe("1.6.7");
+
+        const instanceId = ProviderInstanceId.make("antigravity");
+        const instance = yield* AntigravityDriver.create({
+          instanceId,
+          displayName: "Gemini",
+          enabled: false,
+          environment: [],
+          config: AntigravityDriver.defaultConfig(),
+        }).pipe(
+          Effect.provideService(AntigravityInstallation.AntigravityInstallation, realInstallation),
+        );
+        const maintenance = yield* instance.snapshot.resolveMaintenance();
+        expect(maintenance.managedUpdate).toBeDefined();
+
+        if (scenario === "cancel") {
+          const fiber = yield* maintenance
+            .managedUpdate!.run(() => Effect.void)
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(downloadEntered);
+          yield* Fiber.interrupt(fiber);
+          // Backing install fiber must be stopped before release returns; releasing the chunk later
+          // must never activate 1.6.7.
+          expect((yield* realInstallation.state).phase).toBe("cancelled");
+          yield* Deferred.succeed(releaseSecondChunk, undefined);
+          yield* Effect.yieldNow;
+          expect((yield* realInstallation.resolve()).version).toBe("1.5.10");
+          return;
+        }
+
+        if (scenario === "shared-existing") {
+          // Another UI entry starts the installation first; cancelling the runner wait must not kill it.
+          const external = yield* realInstallation.start;
+          yield* Deferred.await(downloadEntered);
+          const joined = yield* maintenance
+            .managedUpdate!.run(() => Effect.void)
+            .pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(joined);
+          expect((yield* realInstallation.state).operationId).toBe(external.operationId);
+          expect((yield* realInstallation.state).phase).toBe("downloading");
+          yield* Deferred.succeed(releaseSecondChunk, undefined);
+          expect((yield* waitTerminal).phase).toBe("succeeded");
+          expect((yield* realInstallation.resolve()).version).toBe("1.6.7");
+          return;
+        }
+
+        // scenario === "stall": ProviderMaintenanceRunner 90s watchdog must cancel the real install fiber.
+        const initialProvider: ServerProvider = {
+          instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          version: "1.5.10",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-31T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        };
+        const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([initialProvider]);
+        const mockRegistry: ProviderRegistry.ProviderRegistry["Service"] = {
+          getProviders: Ref.get(providersRef),
+          refresh: () => Ref.get(providersRef),
+          refreshInstance: () => Ref.get(providersRef),
+          reloadSecretsAndRefresh: () => Ref.get(providersRef),
+          rebuildMissingAndRefresh: Ref.get(providersRef),
+          applySecretAndRefresh: () => Ref.get(providersRef),
+          prepareUpdate: () => Effect.void,
+          refreshAfterUpdate: () => Ref.get(providersRef),
+          refreshWorkspaceSnapshot: () => Ref.get(providersRef),
+          preloadAdapter: () => Effect.void,
+          runtimeModeLimits: () => Effect.succeed([]),
+          invalidateModelCaches: () => Effect.void,
+          refreshModelCatalog: Effect.void,
+          refreshUsageLimits: () => Effect.void,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(maintenance),
+          setProviderMaintenanceActionState: ({ instanceIds, state: updateState }) =>
+            Ref.updateAndGet(providersRef, (list) =>
+              list.map((candidate) =>
+                instanceIds.includes(candidate.instanceId)
+                  ? updateState
+                    ? { ...candidate, updateState }
+                    : (() => {
+                        const { updateState: _dropped, ...rest } = candidate;
+                        return rest;
+                      })()
+                  : candidate,
+              ),
+            ),
+          streamChanges: Stream.empty,
+        };
+        const runner = yield* ProviderMaintenanceRunner.make().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(ProviderRegistry.ProviderRegistry, mockRegistry),
+              ProviderInstallationGate.layer,
+              ProviderLatestVersions.layer,
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("unexpected HTTP call in stall test")),
+              ),
+            ),
+          ),
+        );
+        const updateFiber = yield* runner
+          .updateProvider({ provider: ProviderDriverKind.make("antigravity"), instanceId })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(downloadEntered);
+        yield* TestClock.adjust("90 seconds");
+        const settled = yield* Fiber.join(updateFiber);
+        expect(settled.providers[0]?.updateState?.status).toBe("failed");
+        expect(settled.providers[0]?.updateState?.message ?? "").toContain("stalled");
+        expect((yield* realInstallation.state).phase).toBe("cancelled");
+        // Even if the network later delivers the remaining chunk, active.json stays on 1.5.10.
+        yield* Deferred.succeed(releaseSecondChunk, undefined);
+        yield* Effect.yieldNow;
+        expect((yield* realInstallation.resolve()).version).toBe("1.5.10");
       }),
   );
 

@@ -28,6 +28,7 @@ import {
   resolveSelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -152,6 +153,7 @@ function antigravityPathMaintenanceCapabilities(input: {
   readonly lookupLatestVersion: Effect.Effect<string | null>;
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
+  readonly path: Pick<Path.Path, "dirname">;
 }): ProviderMaintenanceCapabilities {
   return {
     ...makeProviderMaintenanceCapabilities({
@@ -163,6 +165,7 @@ function antigravityPathMaintenanceCapabilities(input: {
       updateCommand: "agy update",
       platform: input.platform,
       env: antigravityPathUpdateEnv(input.env),
+      progressWatchDirectory: input.path.dirname(input.executablePath),
       latestVersion: input.latestVersion,
       lookupLatestVersion: input.lookupLatestVersion,
     }),
@@ -289,6 +292,7 @@ const resolveAntigravityPathMaintenance = Effect.fn(
     lookupLatestVersion: input.lookupLatestVersion,
     env: input.env,
     platform: input.platform,
+    path: input.path,
   });
 });
 
@@ -505,30 +509,93 @@ export const AntigravityDriver: ProviderDriver<
     const updateManagedRuntime: ProviderMaintenanceManagedAction["run"] = Effect.fn(
       "AntigravityDriver.updateManagedRuntime",
     )(function* (onProgress) {
-      const started = yield* installation.start;
-      // Download progress repeats one state many times, so each phase reports once.
-      const finished = yield* installation.changes.pipe(
-        Stream.takeUntil(
-          (state) =>
-            state.operationId !== started.operationId || !INSTALLING_PHASES.has(state.phase),
-        ),
-        Stream.changesWith(
-          (previous, next) => previous.phase === next.phase && previous.message === next.message,
-        ),
-        Stream.tap((state) =>
-          state.message !== null && INSTALLING_PHASES.has(state.phase)
-            ? onProgress(state.message)
+      const acquireInstall = installation.startWithOwnership
+        ? installation.startWithOwnership
+        : installation.state.pipe(
+            Effect.flatMap((before) =>
+              installation.start.pipe(
+                Effect.map((started) => ({
+                  state: started,
+                  owned:
+                    started.operationId !== null &&
+                    !(
+                      INSTALLING_PHASES.has(before.phase) &&
+                      before.operationId === started.operationId
+                    ),
+                })),
+              ),
+            ),
+          );
+      return yield* Effect.acquireUseRelease(
+        acquireInstall,
+        ({ state: started }) =>
+          Effect.gen(function* () {
+            // Report phase changes and throttled byte progress so large downloads keep the stall watchdog alive.
+            let lastReportedAt = 0;
+            let lastReportedKey = "";
+            let lastDownloadedBytes = 0;
+            const formatProgress = (state: ProviderInstallState): string | null => {
+              if (state.phase === "downloading" && state.downloadedBytes > 0) {
+                const downloadedMb = (state.downloadedBytes / (1024 * 1024)).toFixed(1);
+                if (state.totalBytes !== null && state.totalBytes > 0) {
+                  const totalMb = (state.totalBytes / (1024 * 1024)).toFixed(1);
+                  return `Downloading Antigravity (${downloadedMb} MB / ${totalMb} MB)`;
+                }
+                return `Downloading Antigravity (${downloadedMb} MB)`;
+              }
+              return state.message;
+            };
+            const finished = yield* installation.changes.pipe(
+              Stream.takeUntil(
+                (state) =>
+                  state.operationId !== started.operationId || !INSTALLING_PHASES.has(state.phase),
+              ),
+              Stream.tap((state) =>
+                Effect.gen(function* () {
+                  if (
+                    state.operationId !== started.operationId ||
+                    !INSTALLING_PHASES.has(state.phase)
+                  ) {
+                    return;
+                  }
+                  const message = formatProgress(state);
+                  if (message === null) return;
+                  const key = `${state.phase}:${message}`;
+                  const isDownloadingBytes =
+                    state.phase === "downloading" && state.downloadedBytes > 0;
+                  const bytesAdvanced =
+                    isDownloadingBytes && state.downloadedBytes > lastDownloadedBytes;
+                  if (key === lastReportedKey && !bytesAdvanced) return;
+                  const now = yield* Clock.currentTimeMillis;
+                  if (
+                    isDownloadingBytes &&
+                    lastReportedAt > 0 &&
+                    now - lastReportedAt < 1_000 &&
+                    state.downloadedBytes !== state.totalBytes
+                  ) {
+                    return;
+                  }
+                  lastReportedAt = now;
+                  lastReportedKey = key;
+                  if (isDownloadingBytes) lastDownloadedBytes = state.downloadedBytes;
+                  yield* onProgress(message);
+                }),
+              ),
+              Stream.runLast,
+              Effect.map(Option.getOrElse(() => started)),
+            );
+            if (finished.phase !== "succeeded") {
+              return yield* new AntigravityInstallation.AntigravityInstallationError({
+                operation: "update",
+                detail: finished.message ?? "Could not update the Antigravity runtime.",
+              });
+            }
+          }),
+        ({ state: started, owned }, exit) =>
+          owned && exit._tag === "Failure" && started.operationId !== null
+            ? installation.cancel(started.operationId).pipe(Effect.ignore)
             : Effect.void,
-        ),
-        Stream.runLast,
-        Effect.map(Option.getOrElse(() => started)),
       );
-      if (finished.phase !== "succeeded") {
-        return yield* new AntigravityInstallation.AntigravityInstallationError({
-          operation: "update",
-          detail: finished.message ?? "Could not update the Antigravity runtime.",
-        });
-      }
     });
     let activeObservation: AntigravityActiveObservation | undefined;
     const resolveMaintenance = Effect.gen(function* () {

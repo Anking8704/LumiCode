@@ -52,4 +52,9 @@ export interface ProviderMaintenanceCommandAction {
   readonly lockKey: string;
   /** The provider's environment, including its PATH and custom home. */
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Directory where a quiet self-updater stages downloads (such as `.new`) without writing
+   * stdout/stderr progress lines. File size changes here keep the stall watchdog alive.
+   */
+  readonly progressWatchDirectory?: string;
 }

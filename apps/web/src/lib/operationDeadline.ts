@@ -10,3 +10,6 @@ export function withDeadline<T>(operation: Promise<T>, signal: AbortSignal): Pro
 
 export const refreshDeadline = () => AbortSignal.timeout(60_000);
 export const updateDeadline = () => AbortSignal.timeout(5 * 60_000);
+/** Exceeds the 30-minute default server timeout for large provider binaries (e.g. 320 MB agy). */
+export const PROVIDER_UPDATE_DEADLINE_MS = 35 * 60_000;
+export const providerUpdateDeadline = () => AbortSignal.timeout(PROVIDER_UPDATE_DEADLINE_MS);

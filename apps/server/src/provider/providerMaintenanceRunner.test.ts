@@ -920,6 +920,129 @@ describe("providerMaintenanceRunner", () => {
     },
   );
 
+  it.effect(
+    "keeps a silent self-updater alive while its staged download grows past 90s and 300s",
+    () => {
+      const started = Deferred.makeUnsafe<void>();
+      const finish = Deferred.makeUnsafe<ChildProcessSpawner.ExitCode>();
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const watchDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-watch-ok-" });
+        const stagedFile = path.join(watchDir, ".new");
+        const executable = path.join(watchDir, "agy.exe");
+        yield* fs.writeFileString(executable, "old");
+
+        const capabilities = makeProviderMaintenanceCapabilities({
+          provider: NATIVE_CLI_DRIVER,
+          packageName: null,
+          updateExecutable: executable,
+          updateArgs: ["update"],
+          updateLockKey: `antigravity-path:${executable}`,
+          updateCommand: "agy update",
+          progressWatchDirectory: watchDir,
+        });
+
+        const { registry, updateStatesRef } = yield* makeRegistry(baseNativeCliProvider, {
+          installedVersionAfterUpdate: "1.6.7",
+        });
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+        });
+
+        const running = yield* updater.updateProvider(NATIVE_CLI_DRIVER).pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+        for (const kilobytes of [256, 512, 768, 1024, 1280, 1536]) {
+          yield* fs.writeFile(stagedFile, new Uint8Array(kilobytes * 1024));
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)));
+          yield* TestClock.adjust("58 seconds");
+        }
+        yield* Deferred.succeed(finish, ChildProcessSpawner.ExitCode(0));
+        const succeeded = yield* Fiber.join(running);
+        assert.strictEqual(succeeded.providers[0]?.updateState?.status, "succeeded");
+        const messages = (yield* Ref.get(updateStatesRef)).map((state) => state.message ?? "");
+        assert.isTrue(
+          messages.some((message) => /Downloading update \(\d+\.\d+ MB\)/.test(message)),
+          `expected MB progress in ${JSON.stringify(messages)}`,
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.6.7"),
+            layerMockSpawner(() => ({
+              exitCode: Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+              ),
+            })),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "still stalls a silent self-updater once its watched download stops growing for 90s",
+    () => {
+      const started = Deferred.makeUnsafe<void>();
+      const killed = Deferred.makeUnsafe<void>();
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const watchDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-watch-stall-" });
+        const stagedFile = path.join(watchDir, ".new");
+        const executable = path.join(watchDir, "agy.exe");
+        yield* fs.writeFileString(executable, "old");
+
+        const capabilities = makeProviderMaintenanceCapabilities({
+          provider: NATIVE_CLI_DRIVER,
+          packageName: null,
+          updateExecutable: executable,
+          updateArgs: ["update"],
+          updateLockKey: `antigravity-path:${executable}`,
+          updateCommand: "agy update",
+          progressWatchDirectory: watchDir,
+        });
+
+        const { registry } = yield* makeRegistry(baseNativeCliProvider);
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+        });
+
+        const stalling = yield* updater.updateProvider(NATIVE_CLI_DRIVER).pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+        yield* fs.writeFile(stagedFile, new Uint8Array(512 * 1024));
+        yield* TestClock.adjust("2 seconds");
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 25)));
+        yield* TestClock.adjust("90 seconds");
+        const failed = yield* Fiber.join(stalling);
+        assert.strictEqual(failed.providers[0]?.updateState?.status, "failed");
+        assert.include(failed.providers[0]?.updateState?.message ?? "", "stalled");
+        assert.isTrue(yield* Deferred.isDone(killed));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.6.7"),
+            layerMockSpawner(() => ({
+              killed: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+              stopped: Deferred.await(killed).pipe(Effect.as(ChildProcessSpawner.ExitCode(1))),
+              exitCode: Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.as(ChildProcessSpawner.ExitCode(0)),
+              ),
+            })),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("prevents concurrent updates for the same provider", () => {
     const startedLatch: { resolve: () => void } = { resolve: () => {} };
     const releaseLatch: { resolve: () => void } = { resolve: () => {} };

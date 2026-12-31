@@ -1,6 +1,6 @@
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { refreshDeadline, updateDeadline, withDeadline } from "~/lib/operationDeadline";
+import { providerUpdateDeadline, refreshDeadline, withDeadline } from "~/lib/operationDeadline";
 import { useAtomSet } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthProvidersManageScope, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
@@ -135,7 +135,7 @@ export function useProviderUpdates() {
       machines.map(async ({ environmentId, label, candidates }) => {
         const settled = await Promise.allSettled(
           candidates.map(async ({ driver: provider, instanceId }) => {
-            const deadline = updateDeadline();
+            const deadline = providerUpdateDeadline();
             const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
             const cancel = () => {
               void updateProvider(
@@ -144,7 +144,9 @@ export function useProviderUpdates() {
               );
             };
             stop.throwIfAborted();
-            stop.addEventListener("abort", cancel, { once: true });
+            // Only an explicit caller cancel stops the server job; a local wait deadline must not
+            // abort a healthy download (including when the server timeout is configured > 30m).
+            signal?.addEventListener("abort", cancel, { once: true });
             try {
               return await withDeadline(
                 updateProvider(
@@ -154,7 +156,7 @@ export function useProviderUpdates() {
                 stop,
               );
             } finally {
-              stop.removeEventListener("abort", cancel);
+              signal?.removeEventListener("abort", cancel);
             }
           }),
         );

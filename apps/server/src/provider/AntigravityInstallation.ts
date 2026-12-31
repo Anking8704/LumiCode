@@ -126,6 +126,11 @@ interface AntigravityInstallationService {
     environment?: NodeJS.ProcessEnv,
   ) => Effect.Effect<AntigravityExecutable | null, AntigravityInstallationError>;
   readonly start: Effect.Effect<ProviderInstallState, AntigravityInstallationError>;
+  /** Like `start`, also reporting whether this call started a new install instead of joining one. */
+  readonly startWithOwnership?: Effect.Effect<
+    { readonly state: ProviderInstallState; readonly owned: boolean },
+    AntigravityInstallationError
+  >;
   readonly cancel: (
     operationId: string,
   ) => Effect.Effect<ProviderInstallState, AntigravityInstallationError>;
@@ -1584,14 +1589,14 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     );
   });
 
-  const start = Effect.gen(function* () {
+  const startWithOwnership = Effect.gen(function* () {
     const current = yield* SubscriptionRef.get(state);
-    if (isRunning(current)) return current;
+    if (isRunning(current)) return { state: current, owned: false };
     yield* refreshRelease(true);
     return yield* gate.withPermit(
       Effect.gen(function* () {
         const current = yield* SubscriptionRef.get(state);
-        if (isRunning(current)) return current;
+        if (isRunning(current)) return { state: current, owned: false };
         if (!supported) {
           return yield* installationError(
             "start",
@@ -1693,10 +1698,11 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         );
         const fiber = yield* Effect.forkIn(Effect.interruptible(work), serviceScope);
         running = { operationId, fiber };
-        return next;
+        return { state: next, owned: true };
       }).pipe(Effect.uninterruptible),
     );
   }).pipe(Effect.mapError(wrapFailure("start", "Could not start the Antigravity installation.")));
+  const start = startWithOwnership.pipe(Effect.map(({ state }) => state));
 
   const cancel = Effect.fn("AntigravityInstallation.cancel")(function* (operationId: string) {
     return yield* gate.withPermit(
@@ -1875,6 +1881,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     compatibility,
     resolveCompatiblePath,
     start,
+    startWithOwnership,
     cancel,
     state: SubscriptionRef.get(state),
     changes: SubscriptionRef.changes(state),

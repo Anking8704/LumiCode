@@ -613,6 +613,9 @@ it.effect.each(["valid", "wrong-version", "no-app-server"] as const)(
       );
       expect(Exit.isSuccess(result)).toBe(runtime === "valid");
       expect(progress).toContain("Checking Codex.");
+      expect(progress.some((message) => /^Downloading Codex \(\d+\.\d+ MB/.test(message))).toBe(
+        true,
+      );
       // Shared managed runtime (active.json + resolve + state) must remain untouched.
       expect((yield* h.installation.resolve()).version).toBe(asset.version);
       expect(yield* h.installation.state).toEqual(stateBefore);
