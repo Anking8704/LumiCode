@@ -1,9 +1,9 @@
-version: 0.2.7
+version: 0.2.8
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.7/LumiCode-0.2.7-x64.exe
-    sha512: rZhTTnn+QumJcExuhPorNFpuJ5VzeCizgRd/SvPwNwHrsjRgbuVOC8lpQ/T/+8w6KwSiSuAZBA9a0p82aezA+A==
-    size: 243358547
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.7/LumiCode-0.2.7-x64.exe
-sha512: rZhTTnn+QumJcExuhPorNFpuJ5VzeCizgRd/SvPwNwHrsjRgbuVOC8lpQ/T/+8w6KwSiSuAZBA9a0p82aezA+A==
-releaseDate: '2026-12-31T04:10:56.946Z'
-releaseNotes: "LumiCode v0.2.7：解锁 CodeBuddy（Windows 全局 npm）与自定义路径 Codex 的应用内一键安全更新（实例隔离，不篡改原目录、不干扰其他托管实例）；新增左下角独立「服务商有更新」提醒胶囊，支持单项/全部更新服务商与暂不提醒，与 LumiCode 本体更新彻底解耦。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.8/LumiCode-0.2.8-x64.exe
+    sha512: ZPqJXLyhJYJNQkGkebhkTHDDfFnHKk8wUDnE22cVBJZ73QzByt+4TmIy/Obbgnl1XCz2c9Jt3eh+bS/agBDwAg==
+    size: 243363771
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.8/LumiCode-0.2.8-x64.exe
+sha512: ZPqJXLyhJYJNQkGkebhkTHDDfFnHKk8wUDnE22cVBJZ73QzByt+4TmIy/Obbgnl1XCz2c9Jt3eh+bS/agBDwAg==
+releaseDate: '2026-12-31T09:01:06.991Z'
+releaseNotes: "LumiCode v0.2.8：彻底修复 Antigravity (Gemini) 大体积（321 MiB）更新在 90 秒静默下载或 5 分钟客户端超时被误杀的问题——新增目标目录暂存文件字节增长监控与实时 MB 进度显示、放宽服务端总超时至 30 分钟并对齐前端 35 分钟专用超时（本地等待超时不反杀服务端），同时修复 Antigravity 托管更新取消/停滞时的后台下载纤程回收与归属隔离。"
