@@ -201,14 +201,18 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getPreviewProcessIds: () => ipcRenderer.invoke("desktop:preview-process-ids"),
   getLocalEnvironmentBootstrapsAsync: async () => {
     const generation = topologyGeneration;
-    const result: unknown = await ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL);
+    const result: unknown = await ipcRenderer.invoke(
+      IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL,
+    );
     if (!Array.isArray(result)) throw new Error("Invalid desktop environment snapshot");
     if (generation === topologyGeneration) cachedBootstraps = result as Bootstraps;
     return result as Bootstraps;
   },
   onLocalEnvironmentBootstrapsChanged: (listener) => {
     topologyListeners.add(listener);
-    return () => { topologyListeners.delete(listener); };
+    return () => {
+      topologyListeners.delete(listener);
+    };
   },
   getLocalEnvironmentBootstraps: () => {
     if (cachedBootstraps) return cachedBootstraps;
@@ -227,7 +231,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   setLocalEnvironmentEnabled: (enabled) => {
     cachedLocalEnvironmentEnabled = undefined;
-    return afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled));
+    return afterTopologyChange(
+      ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled),
+    );
   },
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
@@ -312,8 +318,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getWslState: () => ipcRenderer.invoke(IpcChannels.GET_WSL_STATE_CHANNEL),
   setWslBackendEnabled: (enabled) =>
     afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL, enabled)),
-  setWslDistro: (distro) => afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_DISTRO_CHANNEL, distro)),
-  setWslOnly: (enabled) => afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_ONLY_CHANNEL, enabled)),
+  setWslDistro: (distro) =>
+    afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_DISTRO_CHANNEL, distro)),
+  setWslOnly: (enabled) =>
+    afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_ONLY_CHANNEL, enabled)),
   pickFolder: (options) => ipcRenderer.invoke(IpcChannels.PICK_FOLDER_CHANNEL, options),
   toLocalBackendPath: (backendId, path) =>
     ipcRenderer.invoke(IpcChannels.TO_LOCAL_BACKEND_PATH_CHANNEL, { backendId, path }),
@@ -345,6 +353,13 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_PREPARE_CHANNEL, locale),
     transcribe: (input: { locale: string; pcm: Uint8Array }) =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
+  },
+  providerPerks: {
+    openWebWindow: (input) => ipcRenderer.invoke(IpcChannels.PERKS_OPEN_WEB_WINDOW_CHANNEL, input),
+    detectClients: () => ipcRenderer.invoke(IpcChannels.PERKS_DETECT_CLIENTS_CHANNEL, undefined),
+    launchClient: (input) => ipcRenderer.invoke(IpcChannels.PERKS_LAUNCH_CLIENT_CHANNEL, input),
+    pickClientExecutable: (initialPath) =>
+      ipcRenderer.invoke(IpcChannels.PERKS_PICK_CLIENT_CHANNEL, initialPath),
   },
   openSystemSettings: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),

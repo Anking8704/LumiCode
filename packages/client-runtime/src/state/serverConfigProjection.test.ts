@@ -1,8 +1,10 @@
 import {
+  CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
+  type HostPressure,
   type ServerConfig,
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
@@ -504,5 +506,110 @@ describe("applyServerConfigProjection checkStampsUpdated", () => {
       },
     });
     expect(Option.getOrThrow(unchanged).config).toBe(config);
+  });
+});
+
+describe("applyServerConfigProjection hostPressureUpdated", () => {
+  const initialProjection = () =>
+    Option.some({
+      config: {
+        providers: [],
+        settings: DEFAULT_SERVER_SETTINGS,
+      } as unknown as ServerConfig,
+      latestEvent: {} as ServerConfigStreamEvent,
+      source: "live" as const,
+    });
+
+  it("retains calm host pressure readings when they carry a memorySnapshot", () => {
+    const calmWithMemory: HostPressure = {
+      ...CALM_HOST_PRESSURE,
+      memorySnapshot: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        availableMemoryBytes: 4 * 1024 ** 3,
+        commit: {
+          usedBytes: 24 * 1024 ** 3,
+          limitBytes: 32 * 1024 ** 3,
+        },
+      },
+    };
+
+    const initial = initialProjection();
+    const updated = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: calmWithMemory,
+    });
+    expect(Option.getOrThrow(updated).config.hostPressure).toEqual(calmWithMemory);
+
+    // Repeating an identical calm reading preserves the exact projection reference.
+    const repeated = applyServerConfigProjection(updated, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: {
+        ...calmWithMemory,
+        memorySnapshot: {
+          ...calmWithMemory.memorySnapshot!,
+          commit: { ...calmWithMemory.memorySnapshot!.commit! },
+        },
+      },
+    });
+    expect(repeated).toBe(updated);
+
+    // Recovering from elevated pressure back to calm keeps the fresh memorySnapshot.
+    const elevated = applyServerConfigProjection(updated, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: {
+        ...calmWithMemory,
+        memory: "elevated",
+      },
+    });
+    expect(Option.getOrThrow(elevated).config.hostPressure?.memory).toBe("elevated");
+
+    const recovered = applyServerConfigProjection(elevated, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: {
+        ...calmWithMemory,
+        memorySnapshot: {
+          totalMemoryBytes: 16 * 1024 ** 3,
+          availableMemoryBytes: 6 * 1024 ** 3,
+        },
+      },
+    });
+    expect(Option.getOrThrow(recovered).config.hostPressure).toEqual({
+      ...CALM_HOST_PRESSURE,
+      memorySnapshot: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        availableMemoryBytes: 6 * 1024 ** 3,
+      },
+    });
+  });
+
+  it("strips calm host pressure when older servers omit memorySnapshot", () => {
+    const initial = initialProjection();
+    const calmNoSnapshot = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: CALM_HOST_PRESSURE,
+    });
+    expect(calmNoSnapshot).toBe(initial);
+
+    const elevated = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: {
+        ...CALM_HOST_PRESSURE,
+        memory: "elevated",
+      },
+    });
+    expect(Option.getOrThrow(elevated).config.hostPressure?.memory).toBe("elevated");
+
+    const cleared = applyServerConfigProjection(elevated, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: CALM_HOST_PRESSURE,
+    });
+    expect(Option.getOrThrow(cleared).config.hostPressure).toBeUndefined();
   });
 });

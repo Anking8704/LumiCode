@@ -1162,6 +1162,46 @@ export const MiniDialogModeInput = Schema.Struct({
 });
 export type MiniDialogModeInput = typeof MiniDialogModeInput.Type;
 
+export const DesktopPerksClientIdSchema = Schema.Literals([
+  "workbuddy",
+  "qoder",
+  "deepseek",
+  "zcode",
+  "kiro",
+  "antigravity",
+]);
+export type DesktopPerksClientId = typeof DesktopPerksClientIdSchema.Type;
+
+export const DesktopPerksDetectedClientSchema = Schema.Struct({
+  id: DesktopPerksClientIdSchema,
+  detectedPath: Schema.NullOr(Schema.String),
+});
+export type DesktopPerksDetectedClient = typeof DesktopPerksDetectedClientSchema.Type;
+
+export const DesktopPerksOpenWebInputSchema = Schema.Struct({
+  url: TrimmedNonEmptyString,
+  title: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type DesktopPerksOpenWebInput = typeof DesktopPerksOpenWebInputSchema.Type;
+
+export const DesktopPerksLaunchClientInputSchema = Schema.Struct({
+  executablePath: TrimmedNonEmptyString,
+});
+export type DesktopPerksLaunchClientInput = typeof DesktopPerksLaunchClientInputSchema.Type;
+
+export const DesktopPerksLaunchResultSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  error: Schema.optionalKey(Schema.String),
+});
+export type DesktopPerksLaunchResult = typeof DesktopPerksLaunchResultSchema.Type;
+
+export interface DesktopProviderPerksBridge {
+  openWebWindow: (input: DesktopPerksOpenWebInput) => Promise<boolean>;
+  detectClients: () => Promise<readonly DesktopPerksDetectedClient[]>;
+  launchClient: (input: DesktopPerksLaunchClientInput) => Promise<DesktopPerksLaunchResult>;
+  pickClientExecutable: (initialPath?: string) => Promise<string | null>;
+}
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1347,6 +1387,8 @@ export interface DesktopBridge {
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
   };
+  /** Provider perks persistent web window and desktop client launcher; absent in older desktop builds. */
+  providerPerks?: DesktopProviderPerksBridge;
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */

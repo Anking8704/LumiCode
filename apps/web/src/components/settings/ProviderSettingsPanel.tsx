@@ -87,6 +87,7 @@ import {
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { ProviderPerksButton } from "../perks/ProviderPerksButton";
 import { Button } from "../ui/button";
 import {
   Empty,
@@ -127,6 +128,7 @@ import {
   SettingResetButton,
   SettingsPageContainer,
   SettingsRow,
+  SettingsSearchTarget,
   SettingsSection,
   useSettingsSearchTargetId,
 } from "./settingsLayout";
@@ -241,12 +243,14 @@ const providerCardHeightClassName =
 
 function ProviderSettingsPlaceholder({
   deviceTabs,
+  environmentId,
   icon,
   title,
   description,
   children,
 }: {
   readonly deviceTabs?: ReactNode;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly icon: ReactNode;
   readonly title: string;
   readonly description: string;
@@ -254,7 +258,15 @@ function ProviderSettingsPlaceholder({
 }) {
   const searchableSetting = useSearchableSetting();
   return (
-    <SettingsSection {...searchableSetting("providers")} variant="plain">
+    <SettingsSection
+      {...searchableSetting("providers")}
+      variant="plain"
+      headerAction={
+        <SettingsSearchTarget {...searchableSetting("provider-perks")}>
+          <ProviderPerksButton surface="settings" environmentId={environmentId} />
+        </SettingsSearchTarget>
+      }
+    >
       {deviceTabs ? (
         <div className="flex min-h-11 min-w-0 items-center px-3 sm:px-4">{deviceTabs}</div>
       ) : null}
@@ -305,6 +317,7 @@ function EnvironmentUnavailablePlaceholder({
   return (
     <ProviderSettingsPlaceholder
       deviceTabs={deviceTabs}
+      environmentId={environment.environmentId}
       icon={
         <EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(environment.serverConfig)} />
       }
@@ -459,6 +472,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
       {targetEnvironmentMissing ? (
         <ProviderSettingsPlaceholder
           deviceTabs={deviceTabs}
+          environmentId={target.environmentId}
           icon={<EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(null)} />}
           title={gt`Device unavailable`}
           description={gt`Reconnect this device to set up its provider, or select another device.`}
@@ -1113,7 +1127,10 @@ export function EnvironmentProviderSettings({
         }
         headerAction={
           // The ghost button's padding would inset its label, so pull the text to the card edge.
-          <div className="-me-2 flex min-w-0 items-center gap-2">
+          <div className="-me-2 flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <SettingsSearchTarget {...searchableSetting("provider-perks")}>
+              <ProviderPerksButton surface="settings" environmentId={environmentId} />
+            </SettingsSearchTarget>
             <ProviderUpdatesAction />
             <SharedTooltipTrigger
               render={

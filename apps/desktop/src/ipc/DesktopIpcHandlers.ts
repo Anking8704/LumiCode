@@ -7,6 +7,12 @@ import {
   appleSpeechPrepare,
   appleSpeechTranscribe,
 } from "./methods/appleSpeech.ts";
+import {
+  detectPerksDesktopClients,
+  launchPerksDesktopClient,
+  openPerksWebWindow,
+  pickPerksDesktopClient,
+} from "./methods/providerPerks.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
 import * as ThreadNotificationsIpc from "./methods/threadNotifications.ts";
@@ -190,6 +196,10 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(appleSpeechAvailable);
   yield* ipc.handle(appleSpeechPrepare);
   yield* ipc.handle(appleSpeechTranscribe);
+  yield* ipc.handle(openPerksWebWindow);
+  yield* ipc.handle(detectPerksDesktopClients);
+  yield* ipc.handle(launchPerksDesktopClient);
+  yield* ipc.handle(pickPerksDesktopClient);
   yield* ipc.handle(pasteAsText);
   yield* ipc.handle(revealWindow);
   yield* ipc.handle(setMiniDialogMode);

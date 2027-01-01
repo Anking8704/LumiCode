@@ -294,18 +294,27 @@ export function applyServerConfigProjection(
       }));
     case "hostPressureUpdated":
       return Option.flatMap(current, (projection) => {
-        // The same projection, so screens do not re-render, but still Some so the
-        // session records this `none` and replays it to subscribers holding a warning.
-        const calm = worstHostPressureLevel(event.payload) === "none";
-        if (calm && projection.config.hostPressure === undefined) return current;
-        const { hostPressure: _previous, ...config } = projection.config;
+        // Keep calm readings when they carry a live memory snapshot so the memory dashboard
+        // and adaptive memory budget stay populated even under normal pressure.
+        const keep =
+          worstHostPressureLevel(event.payload) !== "none" ||
+          event.payload.memorySnapshot !== undefined;
+        if (!keep) {
+          if (projection.config.hostPressure === undefined) return current;
+          const { hostPressure: _previous, ...config } = projection.config;
+          return Option.some({
+            config,
+            latestEvent: event,
+            source: "live",
+          });
+        }
+        const hostPressure = reuseUnchanged(projection.config.hostPressure, event.payload);
+        if (hostPressure === projection.config.hostPressure) return current;
         return Option.some({
-          config: calm
-            ? config
-            : {
-                ...config,
-                hostPressure: reuseUnchanged(projection.config.hostPressure, event.payload),
-              },
+          config: {
+            ...projection.config,
+            hostPressure,
+          },
           latestEvent: event,
           source: "live",
         });

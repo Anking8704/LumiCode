@@ -1286,6 +1286,19 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("subagent roster delegate helper models multi agent team")],
   },
   {
+    id: "provider-perks",
+    title: msg("Provider perks & free credits"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg(
+        "free credits quota daily check-in rewards claim reminders coupons automation SOP playbooks scheduled tasks 免费额度与福利中心 服务商福利 签到 代领 定时任务",
+      ),
+      msg(
+        "WorkBuddy CodeBuddy Qoder Codex Antigravity Claude Grok Qwen Kimi MiniMax GLM ZCode DeepSeek Kiro",
+      ),
+    ],
+  },
+  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",

@@ -33,6 +33,10 @@
       "types": "./src/chinaProviders.ts",
       "import": "./src/chinaProviders.ts"
     },
+    "./providerPerks": {
+      "types": "./src/providerPerks.ts",
+      "import": "./src/providerPerks.ts"
+    },
     "./parallelDownload": {
       "types": "./src/parallelDownload.ts",
       "import": "./src/parallelDownload.ts"

@@ -158,6 +158,11 @@ export const PREVIEW_RECORDING_INPUT_CHANNEL = "desktop:preview-recording-input"
 export const PREVIEW_ANNOTATION_VOICE_EVENT_CHANNEL = "desktop:preview-annotation-voice-event";
 export const PREVIEW_ANNOTATION_VOICE_STATE_CHANNEL = "desktop:preview-annotation-voice-state";
 
+export const PERKS_OPEN_WEB_WINDOW_CHANNEL = "desktop:perks-open-web-window";
+export const PERKS_DETECT_CLIENTS_CHANNEL = "desktop:perks-detect-clients";
+export const PERKS_LAUNCH_CLIENT_CHANNEL = "desktop:perks-launch-client";
+export const PERKS_PICK_CLIENT_CHANNEL = "desktop:perks-pick-client";
+
 export const RECEIVE_PROVIDER_AUTH_CALLBACK_CHANNEL = "desktop:receive-provider-auth-callback";
 export const CANCEL_PROVIDER_AUTH_CALLBACK_CHANNEL = "desktop:cancel-provider-auth-callback";
 export const TAKE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:take-legacy-local-storage";

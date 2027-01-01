@@ -15,6 +15,7 @@ import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialog
 import { DialogWindow } from "./DialogWindow";
 import { registerAgentImportHost, useAgentImportDialog } from "./import/agentImportDialogStore";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
+import { closeProviderPerksDialog, useProviderPerksDialog } from "./perks/providerPerksDialog";
 import { usePlaybooksStudio } from "./playbooks/playbooksStore";
 import { useDesktopDropBox } from "./dropbox/desktopDropBoxStore";
 import { CommandDialog } from "./ui/command";
@@ -46,6 +47,11 @@ const LazyPlaybooksStudioDialog = lazy(() =>
   })),
 );
 const LazyDesktopDropBoxDialog = lazy(() => import("./dropbox/DesktopDropBoxDialog"));
+const LazyProviderPerksHubDialog = lazy(() =>
+  import("./perks/ProviderPerksHubDialog").then((module) => ({
+    default: module.ProviderPerksHubDialog,
+  })),
+);
 
 export function ConnectOnboardingDialogHost() {
   if (!hasCloudPublicConfig()) return null;
@@ -106,6 +112,7 @@ export function CommandPaletteHost({ children }: { children: ReactNode }) {
       {/* Inside ComposerHandleContext so "Add to current draft" sees the active composer,
           and outside CommandDialog so it is never hidden behind CommandDialog's inert tree. */}
       <PlaybooksStudioDialogHost />
+      <ProviderPerksHubDialogHost />
       <DesktopDropBoxDialogHost />
     </ComposerHandleContext>
   );
@@ -157,6 +164,18 @@ export function PlaybooksStudioDialogHost() {
     <Suspense fallback={null}>
       <LazyPlaybooksStudioDialog />
     </Suspense>
+  );
+}
+
+function ProviderPerksHubDialogHost() {
+  const open = useProviderPerksDialog((state) => state.request !== null);
+  if (!open) return null;
+  return (
+    <DialogWindow onWindowClosed={closeProviderPerksDialog}>
+      <Suspense fallback={null}>
+        <LazyProviderPerksHubDialog />
+      </Suspense>
+    </DialogWindow>
   );
 }
 
