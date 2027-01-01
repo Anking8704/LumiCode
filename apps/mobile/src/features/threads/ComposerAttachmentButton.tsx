@@ -21,6 +21,7 @@ export function ComposerAttachmentButton(props: {
   readonly supportsFiles?: boolean;
   readonly children?: ReactNode;
   readonly onPickMedia: (source: ComposerMediaSource) => Promise<void>;
+  readonly onDropBox?:()=>void;
   readonly onPickFiles?: () => Promise<void>;
 }) {
   const gt = useGT();
@@ -61,7 +62,7 @@ export function ComposerAttachmentButton(props: {
           accessible
           accessibilityLabel={label}
           accessibilityRole="button"
-          actions={actions.map((action) => ({
+          actions={[...actions,...(props.onDropBox?[{id:"drop-box",title:msg("Drop Box"),image:"tray"}]:[])].map((action) => ({
             ...action,
             title: m(
               action.id === "camera" && props.supportsFiles
@@ -70,7 +71,7 @@ export function ComposerAttachmentButton(props: {
             ),
           }))}
           onPressAction={({ nativeEvent }) => {
-            if (nativeEvent.event === "camera") {
+            if(nativeEvent.event==="drop-box"){props.onDropBox?.();}else if (nativeEvent.event === "camera") {
               void props.onPickMedia({ captureMedia });
             } else if (nativeEvent.event === "photos") {
               void props.onPickMedia("library");

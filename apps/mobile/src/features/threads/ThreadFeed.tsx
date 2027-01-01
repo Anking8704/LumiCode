@@ -6,6 +6,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
+import { ReplyReader } from "./ReplyReader";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
 import {
   markReadAloudUserScroll,
@@ -473,6 +474,7 @@ export interface ThreadFeedProps {
   readonly onOpenAgents?: (() => void) | undefined;
   /** The cached messages can be out of date while the thread checks in; they dim until it is current. */
   readonly syncing?: boolean;
+  readonly foldBackgroundUpdates?:boolean;
   readonly toolCallVisibility?: ToolCallVisibility;
   readonly windowsHost?: boolean;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
@@ -1521,6 +1523,10 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
 
   return (
     <>
+      {liveMarkdown.length>=2400 || (liveMarkdown.includes("|") && /(?:^|\n)[ :|\t-]*---/.test(liveMarkdown)) ? (
+        <ReplyReader markdown={liveMarkdown} textStyle={props.markdownStyles.nativeTextStyle}
+          {...linkHandlers} renderImage={props.renderImage} models={models} skills={props.skills}/>
+      ):null}
       <AssistantMarkdownBlocks
         markdown={liveMarkdown}
         onCopyThought={props.onCopyThought}
@@ -3470,6 +3476,7 @@ function useThreadFeedPresentation(
         environmentId: props.environmentId,
         childThreadInputs: props.childThreadInputs,
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
+        foldBackgroundUpdates:props.foldBackgroundUpdates??true,
         revealedMessageId,
         windowsHost: props.windowsHost ?? false,
       },
@@ -4512,7 +4519,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
-      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed, props.latestRun)
+      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed, props.latestRun,{toolCallVisibility:props.toolCallVisibility??"showAll",foldBackgroundUpdates:props.foldBackgroundUpdates??true,hasSubagents:props.onOpenAgents!==undefined})
       : null;
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({

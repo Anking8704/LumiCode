@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -102,7 +103,7 @@ const layerSeededStores = (input: ScannerTestInput) => {
       }
     }),
   ).pipe(Layer.provide(layerStores));
-  return Layer.mergeAll(layerStores, layerSeed);
+  return Layer.mergeAll(layerStores, layerSeed, layerDatabase);
 };
 
 const layerScannerTest = (input: ScannerTestInput) =>
@@ -333,6 +334,176 @@ const awaitGateReader = (gatePath: string) =>
   );
 
 it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
+  it.effect("streams an oversized native JSONL line even when smaller messages would parse", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const home = yield* makeTempDir("lumi-large-line-");
+      const claudeHomePath = path.join(home, ".claude");
+      const filePath = path.join(claudeHomePath, "projects", "workspace", "chat.jsonl");
+      const record = (text: string, image = "") => JSON.stringify({
+        type: "user", sessionId: "chat", cwd: home, message: {
+          role: "user",
+          content: [{ type: "text", text }, { type: "image", source: { data: image } }],
+        },
+      });
+      yield* writeTranscript({
+        filePath, mtimeMs: Date.parse("2026-01-01T00:00:00Z"),
+        contents: [record("large", "x".repeat(8 * 1024 * 1024)), record("small")].join("\n"),
+      });
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const automatic = yield* scanner.browse({ source: "claudeAgent" });
+        const manual = yield* scanner.inspectPath({ path: filePath });
+        for (const page of [automatic, manual]) {
+          expect(page.sessions[0]).toMatchObject({ source: "claudeAgent", messageCount: 2 });
+          const preview = yield* scanner.preview({ id: page.sessions[0]!.id });
+          expect(preview.messages.map((message) => message.text)).toEqual(["large", "small"]);
+        }
+        yield* writeTranscript({
+          filePath, mtimeMs: Date.parse("2026-01-01T00:00:01Z"),
+          contents: [record("small"), record("x".repeat(17 * 1024 * 1024))].join("\n"),
+        });
+        expect(yield* scanner.browse({ source: "claudeAgent" })).toMatchObject({ sessions: [], skippedCount: 1 });
+      }).pipe(Effect.provide(layerScannerTest({
+        claudeHomePath, codexHomePath: path.join(home, ".codex"),
+      })), Effect.provideService(HostProcess.HomeDirectory, home));
+    }),
+  );
+
+  it.effect("keeps incomplete imports selectable across entry points until a local run exists", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const home = yield* makeTempDir("lumi-import-history-");
+      const codexHomePath = path.join(home, ".codex");
+      const claudeHomePath = path.join(home, ".claude");
+      const filePath = path.join(codexHomePath, "sessions", "2026", "01", "01", "rollout-1.jsonl");
+      const at = "2026-01-01T00:00:00.000Z";
+      yield* writeTranscript({
+        filePath, mtimeMs: Date.parse(at),
+        contents: codexRolloutLine(home) + ["one", "two"].map((message) =>
+          JSON.stringify({ type: "event_msg", payload: { type: "user_message", message } })).join("\n"),
+      });
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+        const sql = yield* SqlClient.SqlClient;
+        const first = (yield* scanner.browse({ source: "codex" })).sessions[0]!;
+        const { source } = (yield* scanner.selectedThread(first.id))!;
+        const threadId = ThreadId.make("import:codex:r1");
+        yield* runtimes.upsert({
+          threadId, providerName: "codex", providerInstanceId: source.providerInstanceId,
+          adapterKey: "codex", runtimeMode: "full-access", status: "stopped", lastSeenAt: at,
+          resumeCursor: null, runtimePayload: { cwd: home },
+        });
+        yield* runtimes.recordImportedTranscript({ threadId, source });
+        yield* sql`INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+          VALUES (${threadId}, 'project', 'test', 'codex', 'default', 'default', ${at}, ${at}, '{}')`;
+        const inspect = scanner.inspectPath({ path: filePath }).pipe(Effect.map((page) => page.sessions[0]));
+        expect(yield* inspect).toMatchObject({ importedThreadId: threadId, alreadyImported: false });
+        for (const id of ["one", "two"]) {
+          yield* sql`INSERT INTO orchestration_v2_projection_messages
+            (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+            VALUES (${id}, ${threadId}, 'user', 0, ${at}, ${at}, ${JSON.stringify({ text: id })})`;
+        }
+        expect(yield* inspect).toMatchObject({ importedThreadId: threadId, alreadyImported: true });
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+          VALUES (${AgentSessionScanner.HISTORY_NOTICE_PREFIX + threadId}, ${threadId}, 0,
+            'system_notice', 'completed', ${at}, '{"message":"1 earlier message was not imported."}')`;
+        expect(yield* inspect).toMatchObject({ alreadyImported: false });
+        yield* sql`INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES ('local', ${threadId}, 1, 'codex', 'queued', ${at}, '{}')`;
+        expect(yield* inspect).toMatchObject({ alreadyImported: true });
+      }).pipe(Effect.provide(layerScannerTest({ claudeHomePath, codexHomePath })),
+        Effect.provideService(HostProcess.HomeDirectory, home));
+    }),
+  );
+
+  it.effect("invalidates an OpenCode handle on a WAL-only write even with unchanged messages", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* makeTempDir("lumi-opencode-wal-");
+      const directory = path.join(home, ".local", "share", "opencode");
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const filePath = path.join(directory, "opencode.db");
+      const db = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeSqlite.DatabaseSync(filePath)),
+        (handle) => Effect.sync(() => handle.close()),
+      );
+      db.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE session(id,title,directory,time_updated);
+        CREATE TABLE message(id,session_id,time_created,data);
+        CREATE TABLE part(id,message_id,time_created,data);
+        INSERT INTO session VALUES ('s','First','/workspace',1);
+        INSERT INTO message VALUES ('m','s',1,'{"role":"user","text":"hello"}');`);
+      yield* Effect.gen(function* () {
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const before = (yield* scanner.browse({ source: "opencode" })).sessions[0]!;
+        const initial = (yield* scanner.selectedThread(before.id))!;
+        const main = yield* fs.stat(filePath);
+        db.exec("UPDATE session SET title='Changed' WHERE id='s'");
+        expect((yield* fs.stat(filePath)).mtime).toEqual(main.mtime);
+        expect(yield* scanner.selectedThread(before.id)).toBeNull();
+        const after = (yield* scanner.browse({ source: "opencode" })).sessions[0]!;
+        expect(after.title).toBe("Changed");
+        expect((yield* scanner.selectedThread(after.id))?.thread.messages).toEqual(initial.thread.messages);
+      }).pipe(Effect.provide(layerScannerTest({
+        claudeHomePath: path.join(home, ".claude"), codexHomePath: path.join(home, ".codex"),
+      })), Effect.provideService(HostProcess.HomeDirectory, home));
+    }),
+  );
+
+  it.effect("browses old native and external files across projects, previews both ends and refuses stale or fabricated handles", () =>
+    Effect.gen(function* () {
+      const path=yield* Path.Path;
+      const fs=yield* FileSystem.FileSystem;
+      const home=yield* makeTempDir("lumi-catalog-");
+      const codexHomePath=path.join(home,".codex");
+      const claudeHomePath=path.join(home,".claude");
+      const piAgentDir=path.join(home,".pi","agent");
+      const mtimeMs=Date.parse("2020-01-01T12:00:00Z");
+      const write=(filePath:string,...rows: unknown[])=>writeTranscript({filePath,contents:rows.map(row=>JSON.stringify(row)).join("\n"),mtimeMs});
+      const questions=Array.from({length:12},(_,index)=>({type:"event_msg",payload:{type:"user_message",message:"ask "+index}}));
+      const rollout=path.join(codexHomePath,"sessions","2020","01","01","rollout-1.jsonl");
+      yield* write(rollout,{type:"session_meta",payload:{id:"session",cwd:home}},...questions);
+      yield* write(path.join(codexHomePath,"session_index.jsonl"),{id:"session",thread_name:"Saved name"});
+      yield* write(path.join(claudeHomePath,"projects","a","a.jsonl"),{type:"user",sessionId:"abc",cwd:home,message:{role:"user",content:"test"}});
+      yield* write(path.join(piAgentDir,"sessions","x.jsonl"),{type:"session",id:"pi",cwd:home},{type:"message",message:{role:"user",content:"hello"}});
+      yield* write(path.join(home,".codebuddy","projects","a","session.jsonl"),{type:"session-meta",sessionId:"buddy"},{type:"message",role:"user",content:"question"});
+      yield* write(path.join(home,".gemini","antigravity","brain","ag",".system_generated","logs","transcript.jsonl"),{type:"USER_INPUT",content:"<USER_REQUEST>question</USER_REQUEST>"});
+      const custom=path.join(home,"export.md");
+      yield* fs.writeFileString(custom,"# User\nA\n# Assistant\nB");
+      yield* Effect.gen(function* () {
+        const scanner=yield* AgentSessionScanner.AgentSessionScanner;
+        const page=yield* scanner.browse({});
+        expect(page.sessions.map(s=>s.source).sort()).toEqual(["antigravity","claudeAgent","codebuddy","codex","pi"]);
+        const codex=page.sessions.find(s=>s.source==="codex")!;
+        expect(codex).toMatchObject({title:"Saved name",messageCount:12,alreadyImported:false});
+        const preview=yield* scanner.preview({id:codex.id});
+        expect(preview.omittedMessageCount).toBe(4);
+        expect(preview.messages.map(m=>m.text)).toEqual([0,1,2,3,8,9,10,11].map(n=>"ask "+n));
+        expect((yield* scanner.selectedThread(codex.id))?.thread.messages).toHaveLength(12);
+        expect((yield* scanner.preview({id:"../"+codex.id})).available).toBe(false);
+        expect((yield* scanner.inspectPath({path:home+"/../export.md"})).sessions).toHaveLength(0);
+        const inspected=yield* scanner.inspectPath({path:custom});
+        expect(inspected.sessions[0]).toMatchObject({source:"customFile",messageCount:2,cwd:null});
+        const manual=yield* scanner.selectedThread(inspected.sessions[0]!.id);
+        expect(manual?.selection?.native).toBe(false);
+        const sameFile = yield* scanner.inspectPath({ path: rollout });
+        const manualCodex = yield* scanner.selectedThread(sameFile.sessions[0]!.id);
+        expect(manualCodex).toMatchObject({
+          source: { provider: "codex", providerSessionId: "session", providerInstanceId: "customFile" },
+          selection: { native: false },
+        });
+        yield* write(rollout,{type:"session_meta",payload:{id:"session",cwd:home}},...questions.slice(0,1));
+        expect(yield* scanner.selectedThread(codex.id)).toBeNull();
+        expect((yield* scanner.preview({id:codex.id})).available).toBe(false);
+      }).pipe(Effect.provide(layerScannerTest({claudeHomePath,codexHomePath,piAgentDir})),Effect.provideService(HostProcess.HomeDirectory,home));
+    }),
+  );
   describe("scan", () => {
     it.effect("reads Claude project cwds from transcripts, newest first", () =>
       Effect.gen(function* () {

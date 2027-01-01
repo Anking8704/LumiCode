@@ -236,6 +236,12 @@ const settingPragma = new RegExp(
   "i",
 );
 
+// Each open connection has its own page cache. Budget 96 MiB for the default
+// writer + four readers. mmap is an address-space ceiling per file, not a reservation.
+export const SQLITE_WRITER_CACHE_KIB = 32 * 1024;
+export const SQLITE_READER_CACHE_KIB = 16 * 1024;
+export const SQLITE_MMAP_BYTES = 128 * 1024 * 1024;
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -255,9 +261,9 @@ try {
   });
   next.exec("PRAGMA busy_timeout = 5000;");
   next.exec("PRAGMA temp_store = MEMORY;");
-  next.exec("PRAGMA cache_size = " + (workerData.readOnly ? "-32768" : "-65536") + ";");
+  next.exec("PRAGMA cache_size = " + (workerData.readOnly ? "-${SQLITE_READER_CACHE_KIB}" : "-${SQLITE_WRITER_CACHE_KIB}") + ";");
   try {
-    next.exec("PRAGMA mmap_size = 536870912;");
+    next.exec("PRAGMA mmap_size = ${SQLITE_MMAP_BYTES};");
   } catch {}
   for (const setting of workerData.settings) next.prepare(setting).all();
   // Reads the header, so a file that is not a database fails here rather than on first use.

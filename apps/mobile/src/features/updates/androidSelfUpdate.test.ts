@@ -123,8 +123,8 @@ describe("Android update handoff", () => {
     native.canRequestPackageInstalls.mockResolvedValueOnce(false);
     await Promise.all([updater.download(), updater.download()]);
     expect(native.downloadApk.mock.calls).toEqual([
-      ["1", url, apkName, digest.size],
-      ["2", mirrorUrl, apkName, digest.size],
+      ["1", url, apkName, digest.size, digest.sha256],
+      ["2", mirrorUrl, apkName, digest.size, digest.sha256],
     ]);
     expect(test.remove).toHaveBeenCalledTimes(1);
     expect(native.sha256File).toHaveBeenCalledWith(uri);

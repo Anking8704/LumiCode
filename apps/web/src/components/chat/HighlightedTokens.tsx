@@ -6,7 +6,7 @@ import {
   type SyntaxToken,
 } from "@t3tools/client-runtime/work-log/embedded-scripts";
 
-import { useDiffThemeName } from "../../lib/diffRendering";
+import { useCodeThemeName } from "../../lib/codeTheme";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 
 const NO_EMBEDDED_SCRIPTS: ReadonlyArray<EmbeddedScript> = [];
@@ -35,7 +35,7 @@ export function HighlightedTokens({
   theme: "light" | "dark";
   wordClassName?: string;
 }) {
-  const themeName = useDiffThemeName(theme);
+  const themeName = useCodeThemeName(theme);
   const highlighter = use(getSyntaxHighlighterPromise(language));
   for (const script of embedded) use(getSyntaxHighlighterPromise(script.language));
   const tokenize = (text: string, lang: string) =>

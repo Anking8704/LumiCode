@@ -13,7 +13,10 @@ import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import type { CommandPaletteReturnContext } from "./CommandPalette.logic";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
 import { DialogWindow } from "./DialogWindow";
+import { registerAgentImportHost, useAgentImportDialog } from "./import/agentImportDialogStore";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
+import { usePlaybooksStudio } from "./playbooks/playbooksStore";
+import { useDesktopDropBox } from "./dropbox/desktopDropBoxStore";
 import { CommandDialog } from "./ui/command";
 
 const LazyCustomSnoozeDialog = lazy(() =>
@@ -32,6 +35,17 @@ const LazyConnectOnboardingDialog = lazy(() =>
 const LazyCommandPaletteDialog = lazy(() =>
   import("./CommandPalette").then((module) => ({ default: module.CommandPaletteDialog })),
 );
+const LazyAgentConversationImportDialog = lazy(() =>
+  import("./import/AgentConversationImportDialog").then((module) => ({
+    default: module.AgentConversationImportDialog,
+  })),
+);
+const LazyPlaybooksStudioDialog = lazy(() =>
+  import("./playbooks/PlaybooksStudioDialog").then((module) => ({
+    default: module.PlaybooksStudioDialog,
+  })),
+);
+const LazyDesktopDropBoxDialog = lazy(() => import("./dropbox/DesktopDropBoxDialog"));
 
 export function ConnectOnboardingDialogHost() {
   if (!hasCloudPublicConfig()) return null;
@@ -89,6 +103,10 @@ export function CommandPaletteHost({ children }: { children: ReactNode }) {
           </Suspense>
         ) : null}
       </CommandDialog>
+      {/* Inside ComposerHandleContext so "Add to current draft" sees the active composer,
+          and outside CommandDialog so it is never hidden behind CommandDialog's inert tree. */}
+      <PlaybooksStudioDialogHost />
+      <DesktopDropBoxDialogHost />
     </ComposerHandleContext>
   );
 }
@@ -114,6 +132,40 @@ export function UseInAnotherAppDialogHost() {
   return (
     <Suspense fallback={null}>
       <LazyUseInAnotherAppDialog requested={request.environmentId} />
+    </Suspense>
+  );
+}
+
+/** Hosted once at the root so Empty State, Sidebar, and Cmd-K can open it before first Cmd-K press. */
+export function AgentConversationImportDialogHost() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- claims root ownership so fallback mounts stay dormant
+  useEffect(() => registerAgentImportHost(), []);
+  const open = useAgentImportDialog((state) => state.request !== null);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyAgentConversationImportDialog />
+    </Suspense>
+  );
+}
+
+/** Hosted once at the root so Settings, Sidebar, and Cmd-K can open it before first Cmd-K press. */
+export function PlaybooksStudioDialogHost() {
+  const open = usePlaybooksStudio((state) => state.request !== null);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyPlaybooksStudioDialog />
+    </Suspense>
+  );
+}
+
+function DesktopDropBoxDialogHost() {
+  const open = useDesktopDropBox((state) => state.open);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyDesktopDropBoxDialog />
     </Suspense>
   );
 }

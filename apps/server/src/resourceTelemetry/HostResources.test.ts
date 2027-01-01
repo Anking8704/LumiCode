@@ -17,6 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Config from "../config.ts";
 import * as HostResources from "./HostResources.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+import { readWindowsCommit } from "./windowsCommit.ts";
 import * as WindowsFixedDrives from "./windowsFixedDrives.ts";
 
 interface DiskFixture {
@@ -80,7 +81,7 @@ function makeHostProbes(options: HostProbeOptions = {}) {
       const exact = disksByPath[path];
       const resolved = exact
         ? { ...exact }
-        : { ...(path.endsWith("/worktrees") && worktreesDisk ? worktreesDisk : disk) };
+        : { ...(/[\\/]worktrees$/.test(path) && worktreesDisk ? worktreesDisk : disk) };
       if (deferredStatfs.has(path)) {
         return new Promise<DiskFixture>((resolve) => {
           deferredStatfs.set(path, () => resolve(resolved));
@@ -636,6 +637,57 @@ const unread: HostResources.PressureSample = {
 const levels = (overrides: Partial<HostResources.PressureLevels>) => ({
   ...HostResources.CALM,
   ...overrides,
+});
+
+describe("Windows host pressure", () => {
+  const measure = (availableMiB: number, totalGiB: number, commitPercent = 0) => ({
+    ...unread,
+    windows: {
+      memory: {
+        totalMemoryBytes: totalGiB * GiB,
+        availableMemoryBytes: availableMiB * MiB,
+        commit: { usedBytes: commitPercent * MiB, limitBytes: 100 * MiB },
+      },
+      previousIdle: null,
+    },
+  });
+
+  it("uses both headroom floors, with separate physical and commit exit bands", () => {
+    const level = (sample: HostResources.PressureSample, memory: HostResources.PressureLevels["memory"] = "none") =>
+      HostResources.nextPressureLevels(levels({ memory }), sample).memory;
+    expect(level(measure(1400, 8))).toBe("elevated");
+    expect(level(measure(790, 8))).toBe("severe");
+    expect(level(measure(1800, 16))).toBe("elevated");
+    expect(level(measure(900, 16))).toBe("severe");
+    expect(level(measure(1100, 16), "severe")).toBe("severe");
+    expect(level(measure(2050, 16), "severe")).toBe("elevated");
+    expect(level(measure(2600, 16), "elevated")).toBe("none");
+    expect(level(measure(4096, 16, 96))).toBe("severe");
+    expect(level(measure(4096, 16, 94), "severe")).toBe("severe");
+    expect(level(measure(4096, 16, 91), "severe")).toBe("elevated");
+    expect(level(measure(4096, 16, 88), "elevated")).toBe("elevated");
+    expect(level(measure(4096, 16, 85), "elevated")).toBe("none");
+  });
+
+  it("rejects a CPU spike and requires two saturated intervals to escalate", () => {
+    const sample = measure(4096, 16);
+    const cpu = (previousIdle: number | null, cpuIdle: number, previous: HostResources.PressureLevels["cpu"] = "none") =>
+      HostResources.nextPressureLevels(levels({ cpu: previous }), {
+        ...sample, cpuIdle, windows: { ...sample.windows, previousIdle },
+      }).cpu;
+    expect(cpu(null, 0.02)).toBe("none");
+    expect(cpu(0.5, 0.02)).toBe("none");
+    expect(cpu(0.09, 0.02)).toBe("elevated");
+    expect(cpu(0.04, 0.02)).toBe("severe");
+    expect(cpu(0.02, 0.07, "severe")).toBe("severe");
+    expect(cpu(0.07, 0.20, "severe")).toBe("none");
+  });
+
+  it.skipIf(process.platform !== "win32")("reads physical commit counters without a subprocess", () => {
+    const commit = readWindowsCommit();
+    expect(commit?.usedBytes).toBeGreaterThan(0);
+    expect(commit?.limitBytes).toBeGreaterThan(0);
+  });
 });
 
 describe("pressure levels", () => {

@@ -3,6 +3,12 @@ import { requireOptionalNativeModule } from "expo";
 import { Linking, Platform } from "react-native";
 
 interface AndroidAgentNotifications {
+  startCompanionService?(data:Record<string,string>):void;
+  stopCompanionService?():void;
+  postLocalAlert?(scheme:string,data:Record<string,string>):void;
+  updateLocalActivity?(data:Record<string,string>):void;
+  isCompanionRunning?():boolean;
+  addListener?(event:"onCompanionChange"|"onCompanionProbe"|"onDefaultNetworkChanged",listener:(value:{running:boolean})=>void):{remove():void};
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
@@ -55,3 +61,18 @@ export async function openAndroidLiveUpdateSettings(): Promise<void> {
     await Linking.openSettings();
   }
 }
+
+export const supportsCompanion = !!native?.startCompanionService;
+export const isCompanionRunning = () => native?.isCompanionRunning?.() ?? false;
+export function subscribeCompanion(listener:()=>void) {
+  const sub = native?.addListener?.("onCompanionChange",listener);
+  return () => sub?.remove();
+}
+export function startCompanionService(data:Record<string,string>) {
+  native?.startCompanionService?.({...data,scheme:appScheme()});
+}
+export function stopCompanionService(){ native?.stopCompanionService?.(); }
+export function postLocalAlert(data:Record<string,string>){ native?.postLocalAlert?.(appScheme(),data); }
+export function updateLocalActivity(data:Record<string,string>){ native?.updateLocalActivity?.({...data,scheme:appScheme()}); }
+export function subscribeCompanionProbe(listener:()=>void){return native?.addListener?.("onCompanionProbe",listener);}
+export function subscribeDefaultNetwork(listener:()=>void){return native?.addListener?.("onDefaultNetworkChanged",listener);}

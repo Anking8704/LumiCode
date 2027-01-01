@@ -27,7 +27,12 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { cn } from "../../lib/cn";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
-import { voiceInputAtom } from "./VoiceInputProvider";
+import { localVoiceTranscriberAtom, voiceInputAtom } from "./VoiceInputProvider";
+import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { AsyncResult } from "effect/reactivity";
+import * as Dialog from "../../components/ui/Dialog";
 
 const WAVEFORM_BAR_HEIGHT = 32;
 const WAVEFORM_MIN_BAR_HEIGHT = 2;
@@ -292,6 +297,22 @@ export function ComposerDictationButton(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const phase = props.state.phase;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const grant = useAtomValue(voiceGrantAtom);
+  const route = useAtomValue(voiceRouteAtom);
+  const retry = useRetryEnvironment();
+  const local = useAtomValue(localVoiceTranscriberAtom);
+  if (!props.isAvailable && grant && !route?.transcriber && AsyncResult.isSuccess(preferences) && preferences.value.dictationEnabled !== false) {
+    return <VoiceActionButton size={props.size} accessibilityLabel={gt`Transcription unavailable`}
+      icon="mic" onPress={()=>Dialog.alert(gt`Transcription unavailable`,
+        gt`The selected computer is offline or cannot transcribe. Reconnect or choose another destination.`,[
+          {text:gt`Cancel`,style:"cancel"},
+          local && local!=="checking"
+            ? {text:gt`This device`,onPress:()=>chooseVoiceDestination(null)}
+            : {text:gt`Voice`,onPress:()=>navigation.navigate("SettingsVoice")},
+          {text:gt`Reconnect`,onPress:()=>void retry(grant.destination.environmentId)}
+        ])}/>;
+  }
   if (!props.isAvailable) {
     if (phase !== "error" || props.state.errorCode === "no-speech") return null;
     const closeInspectorSheet = use(InspectorSheetContext);

@@ -30,8 +30,8 @@ it.each([
   expect(config.name).toBe(name);
   expect(config.scheme).toBe(scheme);
   expect(resolveMobileScheme(variant)).toBe(scheme);
-  expect(config.version).toBe("0.2.2");
-  expect(config.android?.versionCode).toBe(202);
+  expect(config.version).toBe("0.3.0");
+  expect(config.android?.versionCode).toBe(300);
   expect(config.plugins?.includes("./plugins/withAndroidSelfUpdate.cjs")).toBe(!suffix);
   expect(config.android?.allowBackup).toBe(false);
   expect(config.ios?.bundleIdentifier).toBe("com.lumicode.app" + suffix);

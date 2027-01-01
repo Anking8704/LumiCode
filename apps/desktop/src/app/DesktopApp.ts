@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -203,7 +204,9 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
   );
 });
 
-const startLocalBackend = Effect.gen(function* () {
+const startLocalBackend = Effect.fn("desktop.startLocalBackend")(function* (
+  storageReady: Effect.Effect<void>,
+) {
   const state = yield* DesktopState.DesktopState;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -224,9 +227,7 @@ const startLocalBackend = Effect.gen(function* () {
   yield* installDesktopIpcHandlers();
   yield* logBootstrapInfo("bootstrap ipc handlers registered");
   // Before any window: the preload merges these items before the app reads storage.
-  yield* (yield* DesktopLegacyLocalStorage.DesktopLegacyLocalStorage).load(
-    yield* (yield* DesktopAppIdentity.DesktopAppIdentity).resolveUserDataPath,
-  );
+  yield* storageReady;
 
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
@@ -309,7 +310,7 @@ const startLocalBackend = Effect.gen(function* () {
     ),
   );
   return true;
-}).pipe(Effect.withSpan("desktop.startLocalBackend"));
+});
 
 const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: boolean) {
   const state = yield* DesktopState.DesktopState;
@@ -374,6 +375,7 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
 });
 
 const startup = Effect.gen(function* () {
+  const started = yield* Clock.monotonicTimeNanos;
   const appIdentity = yield* DesktopAppIdentity.DesktopAppIdentity;
   const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -444,7 +446,14 @@ const startup = Effect.gen(function* () {
     Effect.withSpan("desktop.electron.whenReady"),
     Effect.catchCause((cause) => fatalStartupCause("whenReady", cause)),
   );
-  yield* logStartupInfo("app ready");
+  const ready = yield* Clock.monotonicTimeNanos;
+  yield* logStartupInfo("app ready", { elapsedMs: Number(ready - started) / 1_000_000 });
+  // The old profile needs only the resolved directory. Read it alongside update setup,
+  // protocol and IPC registration, but join before a preload can consume the result.
+  const storage = yield* Effect.forkScoped(
+    (yield* DesktopLegacyLocalStorage.DesktopLegacyLocalStorage).load(userDataPath),
+    { startImmediately: true },
+  );
   if (environment.platform === "linux") {
     const selectedBackend = yield* safeStorage.selectedStorageBackend;
     yield* logStartupInfo("safe storage ready", {
@@ -461,9 +470,10 @@ const startup = Effect.gen(function* () {
     (yield* DesktopCustomFrontend.DesktopCustomFrontend).start,
     { startImmediately: true },
   );
-  const backendStarted = yield* startLocalBackend.pipe(
+  const backendStarted = yield* startLocalBackend(Fiber.join(storage)).pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
+  const configured = yield* Clock.monotonicTimeNanos;
   // Configure passkeys and native application menu concurrently so window creation is never gated on them.
   yield* previewPasskeys.configure.pipe(
     Effect.catch((error) => logStartupError("preview passkeys setup failed", { error })),
@@ -480,6 +490,13 @@ const startup = Effect.gen(function* () {
   yield* bootstrap(backendStarted).pipe(
     Effect.catchCause((cause) => fatalStartupCause("bootstrap", cause)),
   );
+  const bootstrapped = yield* Clock.monotonicTimeNanos;
+  yield* logStartupInfo("desktop bootstrap complete", {
+    readyToBackendMs: Number(configured - ready) / 1_000_000,
+    bootstrapMs: Number(bootstrapped - configured) / 1_000_000,
+    totalMs: Number(bootstrapped - started) / 1_000_000,
+    backendStarted,
+  });
 }).pipe(Effect.withSpan("desktop.startup"));
 
 const scopedProgram = Effect.scoped(

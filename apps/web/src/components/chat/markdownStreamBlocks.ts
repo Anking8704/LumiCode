@@ -43,6 +43,12 @@ const EMPTY_HEADING_KEYS: ReadonlySet<string> = new Set();
 const streamCheckpoints: Array<StreamBlockCheckpoint> = [];
 let cachedPrefixChars = 0;
 
+// A strong parent chain would keep a quadratic number of block references alive.
+const priorBlocks = new WeakMap<ReadonlyArray<string>, WeakRef<ReadonlyArray<string>>>();
+export function previousMarkdownBlocks(blocks: ReadonlyArray<string>) {
+  return priorBlocks.get(blocks)?.deref();
+}
+
 export interface MarkdownStreamBlocks {
   /** Completed prefix blocks; keeps its array identity across ticks until another block closes. */
   readonly finished: ReadonlyArray<string>;
@@ -262,6 +268,7 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
         clonedHeadingKeys.delete(key);
       }
     }
+    if (base) priorBlocks.set(finishedBlocks, new WeakRef(base.finishedBlocks));
     const newBlockStart = startOffset + checkpointStart;
     const checkpoint: StreamBlockCheckpoint = {
       prefix: text.slice(0, newBlockStart),
@@ -286,29 +293,42 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
 }
 
 // The cut is only valid while the line after it still starts a new block, which streaming can undo.
+function canResume(text: string, prefix: string): boolean {
+  if (
+    text.length <= prefix.length ||
+    text.charCodeAt(0) !== prefix.charCodeAt(0) ||
+    text.charCodeAt(prefix.length - 1) !== prefix.charCodeAt(prefix.length - 1) ||
+    text.slice(0, prefix.length) !== prefix
+  )
+    return false;
+  const newline = text.indexOf("\n", prefix.length);
+  const firstLine = text.slice(prefix.length, newline === -1 ? undefined : newline);
+  return (
+    !BLANK_LINE_PATTERN.test(firstLine) &&
+    !continuesBlock(firstLine) &&
+    !firstLine.startsWith("\ufeff")
+  );
+}
+
+/** A mounted reply owns one checkpoint and never evicts another active reply's prefix. */
+export function createMarkdownStreamSplitter() {
+  let last: StreamBlockCheckpoint | null = null;
+  return (text: string): MarkdownStreamBlocks | null => {
+    const result = scanMarkdownBlocks(text, last && canResume(text, last.prefix) ? last : null);
+    const next = result?.checkpoint;
+    last = next && next.prefix.length <= MAX_CACHED_PREFIX_CHARS ? next : null;
+    return result?.blocks ?? null;
+  };
+}
+
 function findMatchingCheckpoint(text: string): number {
   let bestIndex = -1;
   let bestLength = 0;
   for (let index = streamCheckpoints.length - 1; index >= 0; index--) {
     const { prefix } = streamCheckpoints[index]!;
-    if (
-      prefix.length > bestLength &&
-      text.length > prefix.length &&
-      text.charCodeAt(0) === prefix.charCodeAt(0) &&
-      text.charCodeAt(prefix.length - 1) === prefix.charCodeAt(prefix.length - 1) &&
-      // Slice + strict equality uses V8's SIMD memcmp and avoids startsWith's scalar scan.
-      text.slice(0, prefix.length) === prefix
-    ) {
-      const firstNewline = text.indexOf("\n", prefix.length);
-      const firstLine = text.slice(prefix.length, firstNewline === -1 ? undefined : firstNewline);
-      if (
-        !BLANK_LINE_PATTERN.test(firstLine) &&
-        !continuesBlock(firstLine) &&
-        !firstLine.startsWith("\ufeff")
-      ) {
-        bestIndex = index;
-        bestLength = prefix.length;
-      }
+    if (prefix.length > bestLength && canResume(text, prefix)) {
+      bestIndex = index;
+      bestLength = prefix.length;
     }
   }
   return bestIndex;

@@ -119,6 +119,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
+import { SplitWorkspaceControls, SplitWorkspaceDock, useSplitWorkspace } from "./SplitWorkspaceDock";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -1066,6 +1067,7 @@ function RightPanelTab(
     surface: RightPanelSurface;
     dragDisabled: boolean;
     active: boolean;
+    docked: boolean;
     selected: boolean;
     tabListRef: RefObject<HTMLDivElement | null>;
     pending: boolean;
@@ -1253,6 +1255,7 @@ function RightPanelTab(
   return (
     <div
       data-active-tab={props.active}
+      data-docked-tab={props.docked || undefined}
       data-selected-tab={props.selected || undefined}
       onClick={(event) => {
         if (event.target === event.currentTarget) onActivate(surface, event.shiftKey);
@@ -1270,6 +1273,7 @@ function RightPanelTab(
         props.active
           ? "bg-accent text-foreground"
           : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+        props.docked && "text-foreground ring-1 ring-inset ring-ring/35",
         props.selected &&
           "bg-primary/15 text-foreground ring-1 ring-inset ring-primary/50 hover:bg-primary/20",
         props.selected &&
@@ -1289,6 +1293,14 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const gt = useGT();
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
+  const workspace = useSplitWorkspace(
+    props.children,
+    props.surfaces,
+    focusedSurface,
+    props.selectionScope ?? null,
+    props.mode === "inline",
+    props,
+  );
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
@@ -1789,6 +1801,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       surface={surface}
                       dragDisabled={!props.onMoveSurfaces || renamingDevice === surface.id}
                       active={surface.id === props.activeSurfaceId}
+                      docked={surface.id === workspace.partner?.id}
                       selected={selectedIds.includes(surface.id)}
                       tabListRef={tabListRef}
                       pending={props.pendingSurfaceIds.has(surface.id)}
@@ -1966,6 +1979,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             </div>
           ) : null}
         </div>
+        {props.open !== false ? <SplitWorkspaceControls workspace={workspace} /> : null}
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
           <span aria-hidden className="hidden w-32 shrink-0 wco:block" />
@@ -1977,7 +1991,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           />
         ) : null}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
+      <SplitWorkspaceDock
+        workspace={workspace}
+        active={focusedSurface}
+        onActivate={props.onActivate}
+        title={(surface) => surfaceTitle(surface, props.previewSessions, props.terminalLabelsById, messages)}
+      >
         {props.activeSurfaceId === null ? (
           <RightPanelEmptyState
             open={props.open ?? true}
@@ -2006,7 +2025,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ) : (
           props.children
         )}
-      </div>
+      </SplitWorkspaceDock>
     </PreviewPanelShell>
   );
 }

@@ -37,6 +37,8 @@ import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-na
 import { type AppSymbolName, SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { StatusPill } from "../../components/StatusPill";
+import { lastSyncAtom } from "../../connection/last-sync";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { environmentCatalog } from "../../connection/catalog";
 import { pairRouteDirectly } from "../../connection/onboarding";
 import { cn } from "../../lib/cn";
@@ -72,6 +74,8 @@ export function EnvironmentRoutesSection({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const retry = useRetryEnvironment();
+  const lastSync = useAtomValue(lastSyncAtom(environmentId));
   const entry = useAtomValue(environmentCatalog.catalogValueAtom).entries.get(environmentId);
   const prepared = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
   const refusedRouteIds =
@@ -161,6 +165,17 @@ export function EnvironmentRoutesSection({
       ],
     );
 
+  const activeRoute = routes.find(r=>connectionRouteId(r.target)===activeRouteId);
+  const alternate = routes.find(r=>connectionRouteId(r.target)!==activeRouteId &&
+    !refusedRouteIds.includes(connectionRouteId(r.target)) && (activeRouteId!==null || r!==routes[0]));
+  const promoteBackup = async () => {
+    if (!alternate) return;
+    const id = connectionRouteId(alternate.target);
+    const result = await reorder({environmentId,routeIds:[id,...order.filter(other=>other!==id)]});
+    if (result._tag==="Success") await retry(environmentId);
+    else Dialog.alert(gt`Could not switch routes`);
+  };
+
   const dragFrom = drag === null ? -1 : order.indexOf(drag.id);
   const dragTo = drag === null ? -1 : dropIndex(dragFrom, drag.translation);
 
@@ -177,6 +192,23 @@ export function EnvironmentRoutesSection({
         ) : undefined
       }
     >
+      <View className="gap-2 px-4 py-3">
+        <Text className="font-t3-medium text-base text-foreground">
+          {activeRoute ? gt`In use · ${{route:connectionRouteLabelText(activeRoute,messages)}}` : gt`Not connected`}
+        </Text>
+        {lastSync !== null ? <Text className="text-sm text-foreground-muted">
+          {gt`Last sync · ${{time:new Date(lastSync).toLocaleString()}}`}
+        </Text> : null}
+        <Text className="text-sm text-foreground-muted">
+          {alternate ? gt`Backup · ${{route:connectionRouteLabelText(alternate,messages)}}`
+            : gt`For access away from home, add a Tailscale route.`}
+        </Text>
+        <View className="flex-row flex-wrap gap-2">
+          {!connected ? <Button label={gt`Retry`} onPress={()=>void retry(environmentId)}/> : null}
+          {alternate ? <Button label={gt`Prefer backup`} onPress={()=>void promoteBackup()}/> : null}
+          {!connected || refusedRouteIds.length ? <Button label={gt`Pair again`} onPress={onAddRoute}/> : null}
+        </View>
+      </View>
       <SettingsActionRow
         icon="checkmark.circle"
         label={gt`Your permissions`}

@@ -130,7 +130,7 @@ import {
   markAsCompositionReplace,
 } from "~/composer-undo-grouping";
 import { collectInlineContextIds } from "~/lib/composerContextReferences";
-import { resolveDiffThemeName } from "~/lib/diffRendering";
+import { resolveCodeThemeName } from "~/lib/codeTheme";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { isRichTextFormattingShortcut } from "~/keybindings";
 import { cn, isMacPlatform } from "~/lib/utils";
@@ -1259,7 +1259,7 @@ function createComposerExtensions(richText: boolean) {
           }),
           composerCodeBlockHighlight({
             resolveTheme: () =>
-              resolveDiffThemeName(
+              resolveCodeThemeName(
                 document.documentElement.classList.contains("dark") ? "dark" : "light",
               ),
           }),

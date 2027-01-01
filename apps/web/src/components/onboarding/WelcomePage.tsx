@@ -128,6 +128,8 @@ import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
 import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { IMPORT_SOURCE_NAMES } from "../import/agentImport.logic";
+import { AgentSourceIcon } from "../import/AgentSourceIcon";
 import { SubagentSettings } from "../chat/SubagentRosterDialog";
 import {
   WELCOME_STEPS,
@@ -747,7 +749,9 @@ function useWelcomeAgents(environmentId: EnvironmentId) {
   };
 }
 
-const isImportSource = Schema.is(AgentSessionSource);
+// The onboarding bulk scan still covers only these three native providers.
+const PROJECT_SCAN_SOURCES = ["claudeAgent", "codex", "pi"] as const satisfies readonly AgentSessionSource[];
+const isImportSource = Schema.is(Schema.Literals(PROJECT_SCAN_SOURCES));
 
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
@@ -2393,15 +2397,10 @@ function ImportCandidateRow({
   );
 }
 
-const IMPORT_SOURCE_NAMES: Record<AgentSessionSource, string> = {
-  claudeAgent: "Claude Code",
-  codex: "Codex",
-  pi: "Pi",
-};
 // The scan reads only agents that are turned on, so name only those.
 function useImportSourcesLabel(environmentId: EnvironmentId) {
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const sources = AgentSessionSource.literals.filter((source) =>
+  const sources = PROJECT_SCAN_SOURCES.filter((source) =>
     providers?.some((provider) => provider.enabled && provider.driver === source),
   );
   return {
@@ -2432,20 +2431,14 @@ function ImportRowMeta({
         ? gt({ context: "relative time" })`now`
         : relative.value;
   return (
-    <span className="ml-auto grid shrink-0 grid-cols-[1rem_1rem_1rem_2.5rem_2.25rem] items-center gap-x-1 text-xs text-muted-foreground tabular-nums">
-      {AgentSessionSource.literals.map((source) => (
-        <span key={source} className="flex size-4 items-center justify-center">
-          {sources?.includes(source) ? (
-            <span role="img" aria-label={IMPORT_SOURCE_NAMES[source]}>
-              <ProviderInstanceIcon
-                driverKind={ProviderDriverKind.make(source)}
-                displayName={IMPORT_SOURCE_NAMES[source]}
-                iconClassName="size-3"
-              />
-            </span>
-          ) : null}
-        </span>
-      ))}
+    <span className="ml-auto grid shrink-0 grid-cols-[auto_2.5rem_2.25rem] items-center gap-x-1 text-xs text-muted-foreground tabular-nums">
+      <span className="flex min-w-14 items-center justify-end gap-1">
+        {AgentSessionSource.literals.filter((source) => sources?.includes(source)).map((source) => (
+          <span key={source} role="img" aria-label={IMPORT_SOURCE_NAMES[source]} className="grid size-4 place-items-center">
+            <AgentSourceIcon source={source} />
+          </span>
+        ))}
+      </span>
       <span className="text-right">{threadCount}</span>
       <span className="text-right whitespace-nowrap">{age}</span>
     </span>

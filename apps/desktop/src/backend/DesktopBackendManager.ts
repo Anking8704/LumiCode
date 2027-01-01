@@ -2,6 +2,7 @@ import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -816,8 +817,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
       Effect.flatMap((output) => spec.onStartupFailure?.({ reason, kind, output }) ?? Effect.void),
     );
 
-  const { logWarning: logInstanceWarning, logError: logInstanceError } =
-    DesktopObservability.makeComponentLogger(`desktop-backend-instance:${spec.id}`);
+  const {
+    logInfo: logInstanceInfo,
+    logWarning: logInstanceWarning,
+    logError: logInstanceError,
+  } = DesktopObservability.makeComponentLogger(`desktop-backend-instance:${spec.id}`);
 
   const updateActiveRun = (runId: number, f: (run: ActiveBackendRun) => ActiveBackendRun) =>
     SubscriptionRef.update(state, withActiveRun(runId, f));
@@ -871,6 +875,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               latest.ready ? { ...latest, ready: false } : latest,
             );
           }
+          const startNs = yield* Clock.monotonicTimeNanos;
           const config = yield* spec.configResolve.pipe(
             Effect.tapError((error) =>
               logInstanceError("failed to generate desktop backend configuration", {
@@ -1086,6 +1091,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             );
           });
 
+          const configuredNs = yield* Clock.monotonicTimeNanos;
+          let spawnedNs = configuredNs;
           const program = runBackendProcess({
             ...config.value,
             ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
@@ -1095,6 +1102,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             onDesktopTelemetryControl: (message) =>
               desktopTelemetryPublisher.handleControlForSource(spec.id, message),
             onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
+              spawnedNs = yield* Clock.monotonicTimeNanos;
               yield* updateActiveRun(runId, (run) => ({
                 ...run,
                 pid: Option.some(pid),
@@ -1134,7 +1142,14 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
               yield* Ref.set(migrationProgress, null);
               yield* spec.onMigrationProgress?.(null) ?? Effect.void;
+              const readyNs = yield* Clock.monotonicTimeNanos;
               yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
+              yield* logInstanceInfo("backend ready", {
+                restart: fromRestart,
+                preflightMs: Number(configuredNs - startNs) / 1_000_000,
+                spawnMs: Number(spawnedNs - configuredNs) / 1_000_000,
+                readinessMs: Number(readyNs - spawnedNs) / 1_000_000,
+              });
               if (
                 config.value.runningDistro !== undefined &&
                 config.value.wslRuntimeId !== undefined

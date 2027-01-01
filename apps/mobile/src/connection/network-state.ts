@@ -10,6 +10,7 @@ export interface RemovableSubscription {
 }
 
 export interface MobileNetworkAdapter {
+  readonly addDefaultNetworkListener?: (listener: () => void) => RemovableSubscription | undefined;
   readonly getNetworkState: () => Promise<Network.NetworkState>;
   readonly addNetworkStateListener: (
     listener: (state: Network.NetworkState) => void,
@@ -268,6 +269,11 @@ export function createMobileNetworkState(adapter: MobileNetworkAdapter) {
           previous = type ?? previous;
         };
         const unsubscribe = subscribeState(record);
+        const path = adapter.addDefaultNetworkListener?.(() => {
+          if (!active) return;
+          clearInFlight();
+          Queue.offerUnsafe(queue, "network-changed");
+        });
         // Seed the current type: the listener reports only changes and would miss the first move.
         void readNetworkState()
           .then((state) => {
@@ -278,6 +284,7 @@ export function createMobileNetworkState(adapter: MobileNetworkAdapter) {
           .catch(() => undefined);
         return () => {
           active = false;
+          path?.remove();
           unsubscribe();
         };
       }),

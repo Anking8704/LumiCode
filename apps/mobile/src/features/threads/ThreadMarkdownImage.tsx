@@ -96,6 +96,7 @@ const noSvgDocumentAtom = Atom.make(AsyncResult.initial<SvgDocument, SvgLoadErro
 export function ThreadMarkdownImageView(props: {
   readonly uri: string | null;
   readonly sourceKey: string;
+  readonly onRetry?:()=>void;
   /** Where the viewer closes after a swipe to this image's gallery page, which has no tapped copy. */
   readonly galleryIdentifier?: string;
   readonly cacheKey?: string | undefined;
@@ -117,8 +118,9 @@ export function ThreadMarkdownImageView(props: {
     measuredWidth > 0 && contextWidth > 0
       ? Math.min(contextWidth, measuredWidth)
       : contextWidth || measuredWidth;
+  const [retry,setRetry]=useState(0);
   const svg = useAtomValue(
-    props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom,
+    props.format === "svg" && props.uri !== null ? svgDocumentAtom(retry?props.uri.split("#")[0]+"#retry="+retry:props.uri) : noSvgDocumentAtom,
   );
   const svgDocument = AsyncResult.isSuccess(svg) ? svg.value : null;
   // Keyed by source so a new source drops the previous image's decoded dimensions.
@@ -154,8 +156,9 @@ export function ThreadMarkdownImageView(props: {
       {props.uri === null || failed ? (
         <MediaActionsMenu media={mediaActions}>
           <Pressable
-            accessibilityRole="imagebutton"
-            accessibilityLabel={props.alt ?? gt`Markdown image`}
+            onPress={failed?()=>{setFailure({uri:props.uri,failed:false});setRetry(n=>n+1);props.onRetry?.();}:undefined}
+            accessibilityRole={failed?"button":"imagebutton"}
+            accessibilityLabel={failed ? gt`Tap to retry`:props.alt ?? gt`Markdown image`}
             accessibilityHint={
               mediaActions.actions.length > 0 ? gt`Touch and hold for media actions` : undefined
             }
@@ -166,7 +169,7 @@ export function ThreadMarkdownImageView(props: {
               <Text className="px-3 text-center text-xs text-foreground-muted">
                 {props.unavailableDetail
                   ? gt`Image unavailable. ${{ detail: props.unavailableDetail }}`
-                  : gt`Image unavailable`}
+                  : gt`Image unavailable`}{"\n"}<Text className="font-t3-medium text-primary-text">{gt`Tap to retry`}</Text>
               </Text>
             ) : (
               <AppActivityIndicator />
@@ -203,7 +206,8 @@ export function ThreadMarkdownImageView(props: {
                 ) : (
                   <ThreadMarkdownImageRequest
                     uri={props.uri}
-                    cacheKey={props.cacheKey}
+                    key={retry}
+                    cacheKey={retry?(props.cacheKey??props.sourceKey)+":retry:"+retry:props.cacheKey}
                     onLoad={(size) =>
                       // Only the first decode counts: later loads report the bitmap
                       // downsampled for the current frame (969 vs 970 wide), so keeping
@@ -310,10 +314,11 @@ export function ThreadMarkdownImage(props: {
   const gt = useGT();
   const withGallery = useFilePreviewGallery();
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
+  const [nonce,retry]=useState(0);
   const assetUrl = useImageAssetUrlState(
     props.environmentId,
     props.resource,
-    props.resource._tag === "media-file" ? workspaceMutationId : undefined,
+    nonce?JSON.stringify([workspaceMutationId,nonce]):props.resource._tag === "media-file" ? workspaceMutationId : undefined,
   );
   const resourceKey =
     props.resource._tag === "attachment"
@@ -330,6 +335,7 @@ export function ThreadMarkdownImage(props: {
 
   return (
     <ThreadMarkdownImageView
+      onRetry={()=>retry(n=>n+1)}
       uri={assetUrl._tag === "Success" ? assetUrl.url + (props.srcFragment ?? "") : null}
       cacheKey={
         assetUrl._tag === "Success"

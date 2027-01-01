@@ -27,6 +27,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation, commandNotificationLabel } from "@t3tools/shared/toolActivity";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { msg, T, useGT, useMessages, Var, select, part } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -85,6 +86,7 @@ import {
 import {
   workToneIcon,
   workEntryRawCommand,
+  workEntryDurationMs,
   buildToolCallExpandedBody,
   workEntryIconName,
   sliceThoughtPreviewSource,
@@ -577,6 +579,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     );
   }
   const iconConfig = workToneIcon(workEntry.tone);
+  const duration = workLogEntryIsToolLike(workEntry) ? workEntryDurationMs(workEntry) : null;
   const showWarningIndicator = workEntry.sourceActivityKind === "runtime.warning";
   const showFailedIndicator =
     !showWarningIndicator && workEntryDisplayIndicatesToolFailure(workEntry);
@@ -817,6 +820,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       trailing={
         <>
           {/* Notices skip the timestamp so hovering never moves Sign in. */}
+          {duration !== null && !mcpSignIn ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums group-hover/timeline-row:hidden group-focus-within/timeline-row:hidden">
+              {formatDuration(duration, m)}
+            </span>
+          ) : null}
           {item?.type !== "system_notice" ? (
             <TimelineRowTimestamp
               createdAt={workEntry.createdAt}

@@ -1,7 +1,7 @@
 import { startPaletteThreadDrag } from "./CommandPalette.drag";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { type ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import type { ResolvedKeybindingsConfig, ThreadHistorySearchHit } from "@t3tools/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "lucide-react";
 import { Fragment, memo, type RefObject, useState } from "react";
@@ -29,6 +29,21 @@ import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
 import { PickerRowContent } from "./ui/picker-row-content";
+import { historyExcerptParts } from "./commandPaletteHistorySearch.logic";
+
+export function HistorySearchExcerpt({ hit }: { hit: ThreadHistorySearchHit }) {
+  return (
+    <span className="line-clamp-3 text-sm leading-5 wrap-anywhere" dir="auto">
+      {historyExcerptParts(hit).map((part) =>
+        part.matched ? (
+          <mark key={part.start} className="rounded-xs bg-warning/30 font-medium text-foreground">
+            {part.text}
+          </mark>
+        ) : <Fragment key={part.start}>{part.text}</Fragment>,
+      )}
+    </span>
+  );
+}
 
 interface CommandPaletteResultsProps {
   emptyStateMessage?: string;

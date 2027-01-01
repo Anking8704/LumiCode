@@ -8,15 +8,22 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { type ComponentProps, useState } from "react";
+import { flushSync } from "react-dom";
+import { type ComponentProps, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { setThreadSnapshotIdleMs } from "@t3tools/client-runtime/state/terminal";
+import { environmentHostPressureAtom, environmentPresentations } from "~/state/presentation";
+import { terminalEnvironment } from "~/state/terminal";
+import { applyMemoryBudget, canHibernatePreview, getMemoryBudget, onReleaseIdleMemory, resolveMemoryBudget, subscribeMemoryBudget } from "~/lib/memoryBudget";
 
-import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { localEnvironmentIdAtom, primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
 import { isElectron } from "~/env";
-import { useClientSettingsHydrated } from "~/hooks/useSettings";
+import { useClientSettings, useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useDesktopHostedPreviewSessions } from "~/components/preview/usePreviewSession";
 import {
   readActivePreviewSessions,
+  readThreadPreviewState,
+  useThreadPreviewState,
   type ThreadPreviewState,
   useActivePreviewSessions,
 } from "~/previewStateStore";
@@ -28,6 +35,10 @@ import { useEnvironmentScope } from "~/state/session";
 import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
 import { useBrowserPointerStore } from "./browserPointerStore";
+import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
+import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "./browserRecording";
+import { browserSurfaceElementId, useBrowserSurfaceStore } from "./browserSurfaceStore";
+import { acquireDesktopTab } from "./desktopTabLifetime";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 import { openUrlInPreview } from "./openFileInPreview";
 import { rendersServerTabNatively } from "./previewRuntime";
@@ -131,7 +142,28 @@ export function startElectronBrowserHost(): () => void {
   };
 }
 
+// This host stays mounted across routes in both web and desktop clients.
+function useClientMemoryBudget() {
+  const id = useAtomValue(localEnvironmentIdAtom);
+  const connected = useAtomValue(environmentPresentations.presentationsAtom,
+    (all) => id !== null && all.get(id)?.connection.phase === "connected");
+  const pressure = useAtomValue(environmentHostPressureAtom, (all) =>
+    connected && id ? all.get(id)?.memory ?? "none" : "none");
+  const total = useAtomValue(environmentHostPressureAtom, (all) =>
+    connected && id ? all.get(id)?.memorySnapshot?.totalMemoryBytes : undefined);
+  const profile = useClientSettings((settings) => settings.memoryBudgetProfile);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- configures the external caches shared by every route and pop-out
+  useEffect(() => {
+    const budget = resolveMemoryBudget(profile, pressure, total);
+    setThreadSnapshotIdleMs(budget.snapshotIdleMs);
+    terminalEnvironment.setCacheBudget(budget.terminal);
+    applyMemoryBudget(budget);
+    return onReleaseIdleMemory("buffers", terminalEnvironment.releaseIdleBuffers);
+  }, [profile, pressure, total]);
+}
+
 export function ElectronBrowserHost() {
+  useClientMemoryBudget();
   const previewByThreadKey = useActivePreviewSessions();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
@@ -175,7 +207,115 @@ function AuthorizedBrowserWebview(props: ComponentProps<typeof HostedBrowserWebv
     AuthPreviewOperateScope,
   );
   const profileId = useTabProfileId(props.profileId);
-  return canOperatePreview ? <HostedBrowserWebview {...props} profileId={profileId} /> : null;
+  return canOperatePreview ? <ManagedWebview {...props} profileId={profileId} /> : null;
+}
+
+type WebviewProps = ComponentProps<typeof HostedBrowserWebview>;
+
+// Keep the desktop tab, status reports and agent wake-up path alive. Only
+// the guest renderer disappears, and the session still owns its URL/title.
+function SleepingTab({ threadRef, tabId, runtimeTabId, serverDriven = false }: WebviewProps) {
+  usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- maintains the existing desktop lease across guest detachment
+  useEffect(() => acquireDesktopTab(runtimeTabId, serverDriven ? { threadId: threadRef.threadId, tabId } : undefined).release,
+    [runtimeTabId, serverDriven, threadRef.threadId, tabId]);
+  return null;
+}
+
+const idlePageCheck = `(() => {
+  if (document.readyState !== "complete" || document.pictureInPictureElement ||
+      document.querySelector("iframe, [contenteditable=true], input[type=file]:valid")) return false;
+  if (Array.from(document.querySelectorAll("audio, video")).some(m => !m.paused && !m.ended)) return false;
+  return !Array.from(document.querySelectorAll("input, textarea, select")).some(el =>
+    el.tagName === "SELECT" ? Array.from(el.options).some(o => o.selected !== o.defaultSelected) :
+    el.value !== el.defaultValue || el.checked !== el.defaultChecked);
+})()`;
+
+function ManagedWebview(props: WebviewProps) {
+  const { runtimeTabId: id, threadRef, tabId, serverDriven } = props;
+  const busy = useBrowserSurfaceStore((state) =>
+    !!state.byTabId[id]?.visible || (state.activityByTabId[id] ?? 0) > 0);
+  const recording = useActiveBrowserRecordingTabIds().has(id);
+  const state = useThreadPreviewState(threadRef);
+  const overlay = state.desktopByTabId[tabId];
+  const session = state.sessions[tabId];
+  const budget = useSyncExternalStore(subscribeMemoryBudget, getMemoryBudget, getMemoryBudget);
+  const [sleeping, setSleeping] = useState<{url: string; title: string | null; revision: string} | null>(null);
+  const protectedTab = busy || recording || !!session?.automationOwner ||
+    (serverDriven && overlay?.controller !== "none") ||
+    !!overlay?.audible || !!overlay?.pictureInPicture || !!overlay?.viewerSize ||
+    overlay?.controller === "agent" || overlay?.loading || state.closingTabIds.has(tabId);
+  const revision = session?.updatedAt;
+  const parked = sleeping !== null && !protectedTab && sleeping.revision === revision;
+  const idleSince = useRef(0);
+  const eligible = !protectedTab && !!overlay?.hasWebContents && overlay.navStatus._tag === "Success";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules hidden guest release and cancels on visibility, control, recording or navigation changes
+  useEffect(() => {
+    if (!eligible || parked) {
+      idleSince.current = 0;
+      return;
+    }
+    idleSince.current ||= Date.now();
+    let disposed = false;
+    let checking = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hibernate = async (thresholdMs: number) => {
+      if (disposed || checking || Date.now() - idleSince.current < thresholdMs) return 0;
+      const guest = document.getElementById(browserSurfaceElementId(id))?.querySelector("webview");
+      if (!guest || typeof guest.executeJavaScript !== "function") return 0;
+      checking = true;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const safe = await Promise.race([
+          guest.executeJavaScript(idlePageCheck),
+          new Promise<false>((resolve) => { timeout = setTimeout(() => resolve(false), 500); }),
+        ]);
+        if (disposed || !guest.isConnected || safe !== true) return 0;
+        const latest = readThreadPreviewState(threadRef);
+        const page = latest.desktopByTabId[tabId];
+        const snapshot = latest.sessions[tabId];
+        const surface = useBrowserSurfaceStore.getState();
+        if (!snapshot || snapshot.updatedAt !== revision || !page?.hasWebContents ||
+            page.navStatus._tag !== "Success" || latest.closingTabIds.has(tabId) ||
+            !canHibernatePreview({
+              idleMs: Date.now() - idleSince.current, thresholdMs,
+              visible: !!surface.byTabId[id]?.visible || !!page.viewerSize,
+              activity: (surface.activityByTabId[id] ?? 0) > 0,
+              automated: !!snapshot.automationOwner || page.controller === "agent" || (snapshot.runtime === "server" && page.controller !== "none"),
+              recording: readActiveBrowserRecordingTabIds().has(id),
+              playing: page.audible, pictureInPicture: page.pictureInPicture, loading: page.loading,
+            })) return 0;
+        disposed = true;
+        const location = { url: page.navStatus.url, title: page.navStatus.title, revision: snapshot.updatedAt };
+        flushSync(() => setSleeping(location));
+        return guest.isConnected ? 0 : 1;
+      } catch {
+        // A guest that cannot confirm it is idle must remain attached.
+        return 0;
+      } finally {
+        clearTimeout(timeout);
+        checking = false;
+      }
+    };
+    const delay = budget.previewIdleMs;
+    if (delay !== null) {
+      timer = setTimeout(() => void hibernate(delay), Math.max(0, idleSince.current + delay - Date.now()));
+    }
+    const off = onReleaseIdleMemory("previews", () => hibernate(30_000));
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      off();
+    };
+  }, [eligible, parked, budget.previewIdleMs, id, revision, tabId, threadRef]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reset the saved location only after the replacement guest has latched it
+  useEffect(() => {
+    if (sleeping && !parked) setSleeping(null);
+  }, [sleeping, parked]);
+  if (parked) return <SleepingTab {...props} />;
+  return <HostedBrowserWebview {...props} initialUrl={sleeping && sleeping.revision === revision ? sleeping.url : props.initialUrl} />;
 }
 
 // Latch after hydration: Electron fixes the partition when the guest attaches.

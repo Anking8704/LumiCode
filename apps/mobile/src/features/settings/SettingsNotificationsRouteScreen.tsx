@@ -35,6 +35,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { supportsAgentAwarenessPush } from "../agent-awareness/capabilities";
 import {
+  isCompanionRunning, startCompanionService, stopCompanionService, subscribeCompanion, supportsCompanion,
   openAndroidLiveUpdateSettings,
   supportsAndroidLiveUpdateSettings,
 } from "../agent-awareness/androidNotifications";
@@ -191,6 +192,32 @@ function useNotificationsReady(): boolean {
   );
 }
 
+function CompanionSettings(){
+  const gt=useGT();
+  const enabled=useSyncExternalStore(subscribeCompanion,isCompanionRunning);
+  const [busy,setBusy]=useState(false);
+  async function toggle(value:boolean){
+    if (!value){stopCompanionService();return;}
+    setBusy(true);
+    try {
+      const permission=await Effect.runPromise(requestAgentNotificationPermission);
+      if(permission.type!=="granted"){
+        Dialog.alert(gt`Notification permission needed`,gt`Notifications were denied for this app. Open Settings to enable them.`,[
+          {text:gt`Cancel`,style:"cancel"},{text:gt`Open Settings`,onPress:()=>void Linking.openSettings()}]);
+        return;
+      }
+      startCompanionService({title:gt`Companion mode`,body:gt`Connecting…`,stop:gt`Stop monitoring`});
+    }catch{
+      Dialog.alert(gt`Companion mode`,gt`Open the app and allow notifications, then try again.`);
+    }finally{setBusy(false);}
+  }
+  return <SettingsSection title={gt`Direct connections`} footer={gt`Keeps your LAN or Tailscale connection active with a persistent notification. This uses more battery. Android may stop the service. Closing the app or stopping monitoring ends alerts.`}>
+    <SettingsSwitchRow icon="bell.badge" label={gt`Companion mode`} value={enabled} disabled={!supportsCompanion || busy} onValueChange={value=>void toggle(value)}
+      subtitle={supportsCompanion?gt`Get alerts for approvals, questions, completed tasks and failures.`:gt`Install a newer app build to enable notifications`}/>
+    <SettingsRow icon="gearshape" label={gt`Open Settings`} onPress={()=>void Linking.openSettings()}/>
+  </SettingsSection>
+}
+
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
   if (!hasCloudPublicConfig()) {
@@ -200,9 +227,9 @@ export function SettingsNotificationsRouteScreen() {
           contentInsetAdjustmentBehavior="automatic"
           contentContainerClassName="px-5 pt-4"
         >
-          <Text className="text-base text-foreground-muted">
+          {Platform.OS==="android"?<CompanionSettings/>:<Text className="text-base text-foreground-muted">
             {gt`Direct connections show task updates in the app. Background push notifications are unavailable.`}
-          </Text>
+          </Text>}
         </ScrollView>
       </SettingsScreen>
     );
@@ -579,6 +606,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
+        {Platform.OS==="android"?<CompanionSettings/>:null}
         <SettingsSection title={gt`Agent activity`}>
           <SettingsSwitchRow
             icon="bell.badge"

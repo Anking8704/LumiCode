@@ -1432,6 +1432,12 @@ function mixedItemPath(item: MixedItem): string {
   return item.item.relativePath;
 }
 
+// Keep explicit paths and the full tree available. A regular file named
+// "release" is not a build directory. Accept either separator in queries.
+const buildDirectory =
+  /(?:^|\/)(?:\.gradle|node_modules|dist|target|release|android\/build)(?:\/|$)/i;
+const inBuildDirectory = /(?:^|\/)(?:\.gradle|node_modules|dist|target|release|android\/build)\//i;
+
 function isIgnoredPath(
   ignoredPaths: ReadonlySet<string>,
   relativePath: string,
@@ -1987,7 +1993,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const root = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
 
   const listIndexedDirectories = Effect.fn("WorkspaceSearchIndex.listIndexedDirectories")(
-    function* () {
+    function* (includeBuild: boolean) {
       const directories: string[] = [];
       // fff's pageIndex is an offset into the results, not a page number.
       for (let pageIndex = 0; ; pageIndex += SYMLINK_DIRECTORY_PAGE_SIZE) {
@@ -2004,7 +2010,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         if (!result?.ok) return directories;
         for (const item of result.value.items) {
           const directory = trimDirectorySeparator(toPosixPath(item.relativePath, hostIsWindows));
-          if (directory) directories.push(directory);
+          if (!directory || /(?:^|\/)\.git(?:\/|$)/.test(directory)) continue;
+          if (includeBuild || !buildDirectory.test(directory)) directories.push(directory);
         }
         if (result.value.items.length < SYMLINK_DIRECTORY_PAGE_SIZE) return directories;
       }
@@ -2062,9 +2069,11 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       });
   });
 
-  const scanSymlinkEntries = Effect.fn("WorkspaceSearchIndex.scanSymlinkEntries")(function* () {
+  const scanSymlinkEntries = Effect.fn("WorkspaceSearchIndex.scanSymlinkEntries")(function* (
+    includeBuild: boolean,
+  ) {
     const indexComplete = !(yield* isScanning);
-    const directories = yield* listIndexedDirectories();
+    const directories = yield* listIndexedDirectories(includeBuild);
     const scanned = yield* Effect.forEach(
       ["", ...directories],
       (directory) => scanDirectory(fileSystem, path, cwd, root, directory),
@@ -2072,7 +2081,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
     const candidates = scanned.flatMap((directory) => directory.links);
     const linkPaths = new Set(scanned.flatMap((directory) => directory.linkPaths));
-    if (candidates.length === 0) return { entries: candidates, linkPaths, indexComplete };
+    if (candidates.length === 0)
+      return { entries: candidates, linkPaths, indexComplete, includeBuild };
 
     const ignoreFiles = scanned
       .flatMap(({ directory, ignoreFile }) =>
@@ -2110,6 +2120,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       ),
       linkPaths,
       indexComplete,
+      includeBuild,
     };
   });
 
@@ -2121,6 +2132,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   let lastSymlinkScanExpiresAt: number | undefined;
   let pendingSymlinkScan: Deferred.Deferred<SymlinkScan> | undefined;
   let symlinkScanStale = false;
+  const recentNames = new Map<string, { expires: number; result: ProjectSearchEntriesResult }>();
+  let searchGeneration = 0;
+  const invalidateNameSearch = () => {
+    searchGeneration++;
+    recentNames.clear();
+  };
   let knownLinkPaths: ReadonlySet<string> = new Set();
   const invalidateSymlinkScan = () => {
     symlinkScanStale = true;
@@ -2130,6 +2147,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       knownLinkPaths.has(toPosixPath(path.relative(base, absolutePath), hostIsWindows)),
     );
   const onWatchBatch = (events: ReadonlyArray<WatchEvent>) => {
+    invalidateNameSearch();
     // fff answers an ignore-file edit by rescanning the folder, reported as one `rescan` event.
     if (events.some((event) => event.kind === "rescan" || IGNORE_FILE_PATH.test(event.path))) {
       ignoreFilesGeneration += 1;
@@ -2155,14 +2173,17 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return unwatch !== undefined;
   });
   const indexScope = yield* Effect.scope;
-  const startSymlinkScan = Effect.fn("WorkspaceSearchIndex.startSymlinkScan")(function* () {
+  const startSymlinkScan = Effect.fn("WorkspaceSearchIndex.startSymlinkScan")(function* (
+    includeBuild: boolean,
+  ) {
     symlinkScanStale = false;
     const done = yield* Deferred.make<SymlinkScan>();
     pendingSymlinkScan = done;
     yield* Effect.gen(function* () {
       // Subscribing before the scan starts means no change during it goes unseen.
       const watched = yield* ensureWatching();
-      const result = yield* scanSymlinkEntries();
+      const result = yield* scanSymlinkEntries(includeBuild);
+      invalidateNameSearch();
       lastSymlinkScan = result;
       knownLinkPaths = result.linkPaths;
       // Without a watcher, or before fff has seen every folder, the result is kept only briefly.
@@ -2181,7 +2202,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
     return done;
   });
-  const listSymlinkEntries = Effect.fn("WorkspaceSearchIndex.listSymlinkEntries")(function* () {
+  const listSymlinkEntries = Effect.fn("WorkspaceSearchIndex.listSymlinkEntries")(function* (
+    includeBuild: boolean,
+  ) {
     yield* reloadIgnoredPaths(true);
     if (
       lastSymlinkScanExpiresAt !== undefined &&
@@ -2191,13 +2214,22 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     const pending =
       pendingSymlinkScan ??
-      (lastSymlinkScan === undefined || symlinkScanStale ? yield* startSymlinkScan() : undefined);
+      (lastSymlinkScan === undefined || symlinkScanStale
+        ? yield* startSymlinkScan(includeBuild)
+        : undefined);
     let result = lastSymlinkScan;
-    if (pending && result === undefined) {
+    if (pending && (result === undefined || (includeBuild && !result.includeBuild))) {
       result = yield* Deferred.await(pending);
     } else if (pending) {
       const fresh = yield* Deferred.await(pending).pipe(Effect.timeoutOption(SYMLINK_RESCAN_WAIT));
       if (Option.isSome(fresh)) result = fresh.value;
+    }
+    // An explicit path must never use a partial scan: the native watcher can
+    // index rejected links. Share a concurrent upgrade with other full readers.
+    while (result && includeBuild && !result.includeBuild) {
+      result = lastSymlinkScan?.includeBuild
+        ? lastSymlinkScan
+        : yield* Deferred.await(pendingSymlinkScan ?? (yield* startSymlinkScan(true)));
     }
     if (result === undefined)
       return yield* Effect.die("The symlink scan finished without a result.");
@@ -2217,15 +2249,19 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     operation: "directorySearch" | "fileSearch" | "mixedSearch",
     execute: (pageSize: number) => Promise<Result<SearchPage<I> & Metadata>>,
     pathOf: (item: I) => string,
+    includeBuild = true,
   ): Effect.fn.Return<SearchPage<I> & Metadata, WorkspaceSearchIndexSearchFailed> {
     yield* reloadIgnoredPaths(true);
     let size = pageSize;
     while (true) {
       const fetchSize = size;
       const result = yield* runSearch(query, fetchSize, operation, () => execute(fetchSize));
-      const items = result.items.filter(
-        (item) => !isIgnoredPath(ignoredPaths, pathOf(item), hostIsWindows),
-      );
+      const items = result.items.filter((item) => {
+        const relative = pathOf(item);
+        if (!includeBuild && inBuildDirectory.test(toPosixPath(relative, hostIsWindows)))
+          return false;
+        return !isIgnoredPath(ignoredPaths, relative, hostIsWindows);
+      });
       if (ignoredPaths.size === 0 && items.length === result.items.length) return result;
       if (
         items.length >= pageSize ||
@@ -2259,6 +2295,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         // The native scan can still be running after the caller's wait expires.
         if (yield* isScanning) return;
       }
+      invalidateNameSearch();
       // scanFiles waits on fff's picker lock, which its watcher can hold for seconds.
       const result = yield* Effect.tryPromise({
         try: () => finder.scanFilesAsync(),
@@ -2289,6 +2326,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           }),
       ).pipe(Effect.catchTags({ WorkspaceSearchIndexScanTimedOut: () => Effect.void }));
       yield* reloadIgnoredPaths(false);
+      invalidateNameSearch();
       invalidateSymlinkScan();
     },
     (effect, mode) =>
@@ -2308,7 +2346,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         mixedItemPath,
       );
       const mapped = mapMixedSearchResult(result, WORKSPACE_INDEX_MAX_ENTRIES, hostIsWindows);
-      const symlinks = yield* listSymlinkEntries();
+      const symlinks = yield* listSymlinkEntries(true);
       // fff's watcher can index a link the scan rejected; only accepted links are listed.
       const indexed = mapped.entries.filter((entry) => !symlinks.linkPaths.has(entry.path));
       const sortedEntries = withDirectoryAncestors([...indexed, ...symlinks.entries]).toSorted(
@@ -2329,11 +2367,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     kind: ProjectEntryKind | undefined,
     imageOnly: boolean | undefined,
   ) {
-    const { entries: allSymlinks, linkPaths } = yield* listSymlinkEntries();
-    const symlinks = allSymlinks.filter((entry) =>
-      imageOnly
-        ? entry.kind === "file" && isProjectFaviconPath(entry.path)
-        : kind === undefined || entry.kind === kind,
+    const includeBuild = buildDirectory.test(query.replaceAll("\\", "/"));
+    const { entries: allSymlinks, linkPaths } = yield* listSymlinkEntries(includeBuild);
+    const symlinks = allSymlinks.filter(
+      (entry) =>
+        (includeBuild || !inBuildDirectory.test(entry.path)) &&
+        (imageOnly
+          ? entry.kind === "file" && isProjectFaviconPath(entry.path)
+          : kind === undefined || entry.kind === kind),
     );
     // Index results that are filtered-out links get dropped in the merge, so fetch past them.
     const indexLimit = limit + linkPaths.size - symlinks.length;
@@ -2348,6 +2389,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           "fileSearch",
           (fetchSize) => finder.fileSearchAsync(fileQuery, { pageSize: fetchSize }),
           (item: FileItem) => item.relativePath,
+          includeBuild,
         );
       // Adding a constraint changes fff's lone-path parse; offset pages can skip tied matches.
       if (imageOnly && isLoneFuzzyPath(query)) {
@@ -2380,6 +2422,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         "directorySearch",
         (size) => finder.directorySearchAsync(query, { pageSize: size }),
         (item) => item.relativePath,
+        includeBuild,
       );
       return merge(mapDirectorySearchResult(result, indexLimit, hostIsWindows));
     }
@@ -2389,6 +2432,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       "mixedSearch",
       (size) => finder.mixedSearchAsync(query, { pageSize: size }),
       mixedItemPath,
+      includeBuild,
     );
     return merge(mapMixedSearchResult(result, indexLimit, hostIsWindows));
   });
@@ -2401,10 +2445,34 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
     const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
+    // Keep tiny, complete name searches only while a watcher is covering
+    // them. Invalidation during an async read also prevents reinsertion.
+    const key =
+      !incompleteBeforeQuery && limit <= 100 && query.length <= 256
+        ? `${kind ?? "mixed"}:${imageOnly ? 1 : 0}:${limit}:${query}`
+        : undefined;
+    const cached = key === undefined ? undefined : recentNames.get(key);
+    if (cached && cached.expires > (yield* Clock.currentTimeMillis)) return cached.result;
+    const generation = searchGeneration;
     let mapped = yield* searchNames(query, limit, kind, imageOnly);
     if (mapped.entries.length === 0 && query.includes("{")) {
       const fuzzyQuery = lowercasePlainWords(query.replaceAll("{", ""));
       mapped = yield* searchNames(fuzzyQuery, limit, kind, imageOnly);
+    }
+    if (
+      key &&
+      generation === searchGeneration &&
+      unwatch &&
+      lastSymlinkScan?.indexComplete &&
+      !pendingSymlinkScan &&
+      !symlinkScanStale
+    ) {
+      const expires = (yield* Clock.currentTimeMillis) + 500;
+      if (generation === searchGeneration) {
+        recentNames.delete(key);
+        if (recentNames.size >= 16) recentNames.delete(recentNames.keys().next().value!);
+        recentNames.set(key, { expires, result: mapped });
+      }
     }
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });

@@ -6,6 +6,7 @@ import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contract
 import type { RecentThreadShortcut } from "../../persistence/imperative";
 
 const MAX_RECENT_THREAD_SHORTCUTS = 3;
+const MAX_SHORTCUT_ACTIONS = 4;
 
 const NEW_TASK_SHORTCUT_ID = "new-task";
 const NEW_TASK_SHORTCUT_HREF = "/new";
@@ -69,7 +70,7 @@ export function shortcutHref(action: Action): string | null {
     return null;
   }
 
-  return href === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(href) ? href : null;
+  return ["/approvals","/voice-task","/drop-screenshot"].includes(href) || href === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(href) ? href : null;
 }
 
 export function withRecentThreadShortcut(
@@ -92,19 +93,38 @@ export function withRecentThreadShortcut(
 }
 
 export function buildShortcutActions(recents: ReadonlyArray<RecentThreadShortcut>, m: M): Action[] {
-  return [
+  const actions: Action[] = [
     {
       id: NEW_TASK_SHORTCUT_ID,
       title: m(msg("New task")),
       icon: SHORTCUT_ICON,
       params: { href: NEW_TASK_SHORTCUT_HREF },
     },
-    ...recents.slice(0, MAX_RECENT_THREAD_SHORTCUTS).map((thread): Action => ({
+    {
+      id: "approvals",
+      title: m(msg("Review approvals")),
+      icon: SHORTCUT_ICON,
+      params: { href: "/approvals" },
+    },
+    ...recents.map((thread): Action => ({
       // URI-encoded hrefs avoid env/thread id collisions that plain hyphen joins allow.
       id: `thread:${threadShortcutHref(thread)}`,
       title: threadShortcutLabel(thread, m),
       icon: SHORTCUT_ICON,
       params: { href: threadShortcutHref(thread) },
     })),
+    {
+      id: "voice-task",
+      title: m(msg("New voice task")),
+      icon: SHORTCUT_ICON,
+      params: { href: "/voice-task" },
+    },
+    {
+      id: "drop-screenshot",
+      title: m(msg("Send screenshot to computer")),
+      icon: SHORTCUT_ICON,
+      params: { href: "/drop-screenshot" },
+    },
   ];
+  return actions.slice(0, MAX_SHORTCUT_ACTIONS);
 }

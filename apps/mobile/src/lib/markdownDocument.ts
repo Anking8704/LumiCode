@@ -24,9 +24,64 @@ export type MarkdownNode = Root | RootContent;
 // would parse the same text again (~20 ms for a long reply on Android). These passes only read
 // the tree; parseMarkdownDocument hands its tree out, so it parses its own.
 let lastParse: { readonly markdown: string; readonly root: Root } | null = null;
+// A new top-level heading closes the preceding blocks. Definitions can change earlier
+// inline links, so those documents always take the full parser path.
 function parse(markdown: string): Root {
-  if (lastParse?.markdown !== markdown) lastParse = { markdown, root: parser.parse(markdown) };
+  if (lastParse?.markdown === markdown) return lastParse.root;
+  const previous = lastParse;
+  const boundary = previous && previous.markdown.length >= 2048 &&
+    markdown.startsWith(previous.markdown) && !/^ {0,3}\[.+?\]:/m.test(markdown)
+    ? previous.root.children.findLastIndex(node =>
+        node.type === "heading" && node.position !== undefined &&
+        node.position.start.column === 1 &&
+        previous.markdown.startsWith("#", node.position.start.offset) &&
+        previous.markdown.indexOf("\n", node.position.start.offset) !== -1)
+    : -1;
+  if (!previous || boundary < 1) {
+    lastParse = {markdown, root: parser.parse(markdown)};
+    return lastParse.root;
+  }
+  const start = previous.root.children[boundary]!.position!.start;
+  const offset = start.offset!;
+  const tail = parser.parse(markdown.slice(offset));
+  const shifted = new Set<object>();
+  function shift(node: MarkdownNode) {
+    const position = node.position;
+    if (position) {
+      for (const point of [position.start, position.end]) {
+        if (shifted.has(point)) continue;
+        shifted.add(point);
+        if (point.offset !== undefined) point.offset += offset;
+        point.line += start.line - 1;
+      }
+    }
+    if ("children" in node) node.children.forEach(shift);
+  }
+  tail.children.forEach(shift);
+  const children = [...previous.root.children.slice(0,boundary), ...tail.children];
+  lastParse = {markdown,root:{type:"root",children}};
   return lastParse.root;
+}
+
+function cellText(node: MarkdownNode): string {
+  if ("value" in node) return node.value;
+  if ("children" in node) return node.children.map(cellText).join("");
+  return "alt" in node ? node.alt ?? "" : "";
+}
+
+export function replyOutline(markdown: string) {
+  const root = parse(markdown);
+  const headings: Array<{title:string;offset:number;depth:number}> = [];
+  const tables: string[][][] = [];
+  for (const node of root.children) {
+    if (node.type === "heading" && node.position?.start.offset !== undefined) {
+      headings.push({title:cellText(node),offset:node.position.start.offset,depth:node.depth});
+    }
+    if (node.type === "table") {
+      tables.push(node.children.map(row=>row.children.map(cellText)));
+    }
+  }
+  return {headings,tables};
 }
 
 interface MarkdownEdit {

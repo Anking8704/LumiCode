@@ -107,6 +107,24 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 
 // Toggling this setting relaunches the app; cache per window to avoid repeated sync IPC.
 let cachedLocalEnvironmentEnabled: boolean | undefined;
+type Bootstraps = ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
+type LocalEnvironmentBridge = {
+  getLocalEnvironmentBootstrapsAsync: () => Promise<Bootstraps>;
+  onLocalEnvironmentBootstrapsChanged: (listener: () => void) => () => void;
+  getPreviewProcessIds: () => Promise<{ mainPid: number; guests: readonly number[] }>;
+};
+const topologyListeners = new Set<() => void>();
+let cachedBootstraps: Bootstraps | undefined;
+let topologyGeneration = 0;
+const topologyChanged = () => {
+  topologyGeneration++;
+  cachedBootstraps = undefined;
+  for (const notify of topologyListeners) notify();
+};
+ipcRenderer.on(`${IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL}:changed`, topologyChanged);
+function afterTopologyChange<T>(operation: Promise<T>): Promise<T> {
+  return operation.finally(topologyChanged);
+}
 
 contextBridge.exposeInMainWorld("desktopBridge", {
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
@@ -180,12 +198,25 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     );
     return Array.isArray(result) ? result.filter((tag) => typeof tag === "string") : [];
   },
+  getPreviewProcessIds: () => ipcRenderer.invoke("desktop:preview-process-ids"),
+  getLocalEnvironmentBootstrapsAsync: async () => {
+    const generation = topologyGeneration;
+    const result: unknown = await ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL);
+    if (!Array.isArray(result)) throw new Error("Invalid desktop environment snapshot");
+    if (generation === topologyGeneration) cachedBootstraps = result as Bootstraps;
+    return result as Bootstraps;
+  },
+  onLocalEnvironmentBootstrapsChanged: (listener) => {
+    topologyListeners.add(listener);
+    return () => { topologyListeners.delete(listener); };
+  },
   getLocalEnvironmentBootstraps: () => {
+    if (cachedBootstraps) return cachedBootstraps;
     const result = ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL);
     if (!Array.isArray(result)) {
       return [];
     }
-    return result as ReturnType<DesktopBridge["getLocalEnvironmentBootstraps"]>;
+    return (cachedBootstraps = result as Bootstraps);
   },
   getLocalEnvironmentBearerToken: () =>
     ipcRenderer.invoke(IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL),
@@ -196,7 +227,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   setLocalEnvironmentEnabled: (enabled) => {
     cachedLocalEnvironmentEnabled = undefined;
-    return ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled);
+    return afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled));
   },
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
@@ -280,9 +311,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getAdvertisedEndpoints: () => ipcRenderer.invoke(IpcChannels.GET_ADVERTISED_ENDPOINTS_CHANNEL),
   getWslState: () => ipcRenderer.invoke(IpcChannels.GET_WSL_STATE_CHANNEL),
   setWslBackendEnabled: (enabled) =>
-    ipcRenderer.invoke(IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL, enabled),
-  setWslDistro: (distro) => ipcRenderer.invoke(IpcChannels.SET_WSL_DISTRO_CHANNEL, distro),
-  setWslOnly: (enabled) => ipcRenderer.invoke(IpcChannels.SET_WSL_ONLY_CHANNEL, enabled),
+    afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL, enabled)),
+  setWslDistro: (distro) => afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_DISTRO_CHANNEL, distro)),
+  setWslOnly: (enabled) => afterTopologyChange(ipcRenderer.invoke(IpcChannels.SET_WSL_ONLY_CHANNEL, enabled)),
   pickFolder: (options) => ipcRenderer.invoke(IpcChannels.PICK_FOLDER_CHANNEL, options),
   toLocalBackendPath: (backendId, path) =>
     ipcRenderer.invoke(IpcChannels.TO_LOCAL_BACKEND_PATH_CHANNEL, { backendId, path }),
@@ -622,4 +653,4 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.removeListener(IpcChannels.PREVIEW_FIND_RESULT_CHANNEL, wrappedListener);
     },
   },
-} satisfies DesktopBridge);
+} satisfies DesktopBridge & LocalEnvironmentBridge);

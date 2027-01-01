@@ -1470,6 +1470,11 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    cleanupArtifacts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cleanup-artifacts",
+      tag: WS_METHODS.serverCleanupArtifacts,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,

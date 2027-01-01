@@ -187,6 +187,25 @@ describe("ResourceTelemetry", () => {
         const received = yield* Fiber.join(nextSnapshot);
 
         expect(Option.isSome(received)).toBe(true);
+        const snapshot = Option.getOrThrow(received);
+        expect(snapshot.memoryBreakdown?.agents).toBe(1024);
+        expect(snapshot.memoryBreakdown?.totalBytes).toBe(snapshot.groups.allT3.currentRssBytes);
+        const row = snapshot.processes[0]!;
+        const makeRow = (pid: number, ppid: number, category: typeof row.category, name = "helper") => ({
+          ...row, identity: { ...row.identity, pid }, ppid, category, name, command: name,
+        });
+        expect(ResourceAttribution.processMemoryBreakdown([
+          makeRow(1, 0, "electron-main"),
+          makeRow(2, 1, "electron-renderer"),
+          { ...makeRow(3, 1, "electron-renderer"), electronServiceName: "WebView" },
+          makeRow(4, 1, "server"),
+          makeRow(7, 6, "server-child"),
+          makeRow(6, 5, "server-child"),
+          makeRow(5, 4, "server-child", "agy.exe"),
+          makeRow(8, 4, "terminal-root"),
+          makeRow(9, 10, "server-child"),
+          makeRow(10, 9, "server-child"),
+        ])).toEqual({ main: 1024, renderer: 1024, preview: 1024, server: 4096, agents: 3072, totalBytes: 10240 });
         expect(DateTime.toEpochMillis(Option.getOrThrow(received).readAt)).toBe(
           current.sampledAtUnixMs,
         );

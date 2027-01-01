@@ -12,7 +12,7 @@ import {
   pickedQuery,
   rankMessageMatches,
 } from "@t3tools/shared/paletteSearch";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadHistorySearchHit, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
@@ -111,6 +111,30 @@ function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSumma
       settled={thread.settledOverride === "settled"}
     />
   );
+}
+
+export function useOpenHistoryHit() {
+  const navigate = useNavigate();
+  return async (environmentId: EnvironmentId, hit: ThreadHistorySearchHit) => {
+    const ref = scopeThreadRef(environmentId, hit.threadId);
+    await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+    const first = hit.matchRanges[0];
+    if (!first) return;
+    // Thread find searches one paragraph at a time. A quoted stack trace may cross several.
+    const matched = hit.snippet.slice(first.start, first.end);
+    const query = matched.split("\n", 1)[0]?.trim() || matched;
+    openThreadFindOnQuery(scopedThreadKey(ref), {
+      query,
+      start: {
+        entryId: hit.messageId,
+        occurrence: 0,
+        near: {
+          before: hit.snippet.slice(Math.max(0, first.start - 120), first.start),
+          after: hit.snippet.slice(first.start + query.length, first.start + query.length + 120),
+        },
+      },
+    });
+  };
 }
 
 function useConnectedThreadSearch(query: string) {

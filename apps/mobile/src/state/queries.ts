@@ -41,6 +41,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useMemo, useState } from "react";
 
+import { useRetryEnvironment } from "../features/connection/useRetryEnvironment";
 import { appAtomRegistry } from "./atom-registry";
 import { orchestrationEnvironment } from "./orchestration";
 import { olderSettledThreads, threadFamilies } from "./threads";
@@ -474,6 +475,7 @@ export function usePaginatedBranches(
 }
 
 export function useComposerPathSearch(target: ComposerPathSearchTarget) {
+  const retryEnvironment=useRetryEnvironment();
   const resolve = useMessages();
   const query = normalizeComposerPathSearchQuery(target.query);
   const normalizedTarget = { environmentId: target.environmentId, cwd: target.cwd, query };
@@ -532,6 +534,9 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
       : result.data;
 
   return {
+    truncated: isSameCheckout && shownData?.truncated === true,
+    denied: hasTarget && !canReadFiles && !fileAccess.isPending && fileAccessSession.data!==null && !fileAccessSession.error,
+    offline: hasTarget && !fileAccess.isPending && fileEnvironment.presentation?.connection.phase!=="connected",
     // Entries from another checkout must not be offered while the new one is debounced.
     entries: isSameCheckout ? (shownData?.entries ?? []) : [],
     error:
@@ -544,7 +549,11 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
       !isSameCheckout ||
       normalizedTarget.query !== debouncedTarget.query ||
       (hasTarget && (fileAccess.isPending || result.isPending)),
-    refresh: result.refresh,
+    refresh: () => {
+      if(searchTarget && fileEnvironment.presentation?.connection.phase!=="connected") void retryEnvironment(searchTarget.environmentId);
+      if(!canReadFiles) fileAccessSession.refresh();
+      else result.refresh();
+    },
   };
 }
 

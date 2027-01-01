@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { toggleMiniDialog, useMiniDialog } from "./chat/MiniCompanion";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
@@ -65,6 +65,10 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
+  BookOpenIcon,
+  InboxIcon,
+  HistoryIcon,
+  ImportIcon,
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
@@ -96,6 +100,8 @@ import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload"
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
+  lazy,
+  Suspense,
   useDeferredValue,
   useEffect,
   useId,
@@ -291,6 +297,10 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
+import { CommandPaletteHistorySearch } from "./CommandPaletteHistorySearch";
+import { openAgentImportDialog, useAgentImportDialog } from "./import/agentImportDialogStore";
+import { openPlaybooksStudioDialog, usePlaybooksStudio } from "./playbooks/playbooksStore";
+import { openDesktopDropBoxDialog } from "./dropbox/desktopDropBoxStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -352,6 +362,24 @@ function isRunningCustomFrontend(): boolean {
   return runningCustomFrontend;
 }
 
+const PlaybooksDialog = lazy(() => import("./playbooks/PlaybooksStudioDialog").then((module) => ({
+  default: module.PlaybooksStudioDialog,
+})));
+const ImportDialog = lazy(() => import("./import/AgentConversationImportDialog").then((module) => ({
+  default: module.AgentConversationImportDialog,
+})));
+
+function PaletteStudioDialogs() {
+  const showPlaybooks = usePlaybooksStudio((state) => state.request !== null);
+  const showImport = useAgentImportDialog((state) => state.request !== null);
+  return (
+    <Suspense fallback={null}>
+      {showPlaybooks ? <PlaybooksDialog /> : null}
+      {showImport ? <ImportDialog /> : null}
+    </Suspense>
+  );
+}
+
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
@@ -391,6 +419,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           initialContext={state.restoredSearch}
         />
       </CommandDialog>
+      <PaletteStudioDialogs />
     </ComposerHandleContext>
   );
 }
@@ -423,7 +452,10 @@ export function CommandPaletteDialog(props: {
             ? gt`Search project contents`
             : gt`Command palette`
       }
-      className={cn("overflow-hidden", props.mode === "content" && "h-105")}
+      className={cn(
+        "overflow-hidden has-[[data-testid=command-palette-history]]:h-105",
+        props.mode === "content" && "h-105",
+      )}
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
@@ -469,6 +501,9 @@ function OpenCommandPaletteDialog(props: {
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const gt = useGT();
+  const dropBoxTitle = useLocale().startsWith("zh")
+    ? gt`打开跨端投送盒（手机投送 / 发送到手机）`
+    : gt`Open Drop Box (from phone / send to phone)`;
   const messages = useMessages();
   const router = useRouter();
   const navigate = useNavigate();
@@ -511,6 +546,7 @@ function OpenCommandPaletteDialog(props: {
       : createCommandPaletteSearchState(initialSearch.query);
   });
   const { query, views: viewStack } = searchState;
+  const [historyQuery, setHistoryQuery] = useState<string | null>(null);
   const viewGeneration = useRef(0);
   const setQuery = (query: string) => dispatchSearch({ type: "query", query });
   const deferredQuery = useDeferredValue(query);
@@ -657,7 +693,7 @@ function OpenCommandPaletteDialog(props: {
     query: deferredQuery,
   });
   const currentView = viewStack.at(-1)?.view ?? null;
-  const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
+  const threadSearchQuery = historyQuery === null && currentView === null && !isActionsOnly ? deferredQuery : "";
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
     setPreviousThreadSearchQuery(threadSearchQuery);
@@ -1665,6 +1701,45 @@ function OpenCommandPaletteDialog(props: {
       ],
     });
   }
+
+  const studioProject = currentProjectEnvironmentId && currentProjectId
+    ? scopeProjectRef(currentProjectEnvironmentId, currentProjectId)
+    : null;
+  actionItems.push(
+    {
+      kind: "action",
+      value: "action:search-history",
+      title: gt`Search message history`,
+      searchTerms: ["history", "full text", "messages", "历史", "瞬搜", "全文"],
+      icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => setHistoryQuery(""),
+    },
+    {
+      kind: "action",
+      value: "action:import-agent-conversations",
+      title: gt`Import agent conversations (Codex, Claude Code, Antigravity…)`,
+      searchTerms: ["import", "agent", "codex", "claude", "antigravity", "导入", "反重力"],
+      icon: <ImportIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openAgentImportDialog(studioProject ?? {}),
+    },
+    {
+      kind: "action",
+      value: "action:open-playbooks",
+      title: gt`Open SOP playbooks`,
+      searchTerms: ["sop", "playbooks", "automation", "剧本", "巡检"],
+      icon: <BookOpenIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openPlaybooksStudioDialog(studioProject ?? {}),
+    },
+    {
+      kind: "action",
+      value: "action:open-drop-box",
+      title: dropBoxTitle,
+      searchTerms: ["drop box", "dropbox", "mobile", "phone", "inbox", "跨端投送盒", "手机投送", "发送到手机"],
+      icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openDesktopDropBoxDialog(),
+    },
+  );
 
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({
@@ -3639,6 +3714,17 @@ function OpenCommandPaletteDialog(props: {
     </span>
   ) : null;
 
+  if (historyQuery !== null) {
+    return (
+      <CommandPaletteHistorySearch
+        initialQuery={historyQuery}
+        project={studioProject}
+        onBack={() => setHistoryQuery(null)}
+        onClose={() => setOpen(false)}
+      />
+    );
+  }
+
   return (
     <CommandPaletteContent
       key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
@@ -3647,6 +3733,12 @@ function OpenCommandPaletteDialog(props: {
       footerActionLabel={footerActionLabel}
       footerTrailing={footerTrailing}
       inputAccessory={inputAccessory}
+      inputTrailing={!isSubmenu && !isBrowsing && !inputAccessory ? (
+        <CommandFooterAction onClick={() => setHistoryQuery(query.startsWith(">") ? "" : query)} title={gt`Search message history`}>
+          <HistoryIcon />
+          <T>History</T>
+        </CommandFooterAction>
+      ) : null}
       inputProps={{
         className:
           hasHighlightedNewProjectItem || workspaceFolder !== null

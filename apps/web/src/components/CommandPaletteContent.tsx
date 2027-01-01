@@ -42,6 +42,7 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children
   readonly footerActionLabel?: ReactNode;
   readonly footerTrailing?: ReactNode;
   readonly inputAccessory?: ReactNode;
+  readonly inputTrailing?: ReactNode;
   readonly inputProps: ComponentProps<typeof CommandInput>;
   readonly pendingSelectionRef?: RefObject<PendingInputSelection | null>;
   readonly panelSize?: "list" | "tall-list" | "fill";
@@ -55,6 +56,7 @@ export function CommandPaletteContent({
   footerActionLabel,
   footerTrailing,
   inputAccessory,
+  inputTrailing,
   inputProps,
   pendingSelectionRef,
   panelSize = "list",
@@ -65,17 +67,20 @@ export function CommandPaletteContent({
   return (
     <div className="contents" data-testid={testId}>
       <Command {...commandProps}>
-        <div className="relative">
-          <CommandInput
-            autoFocus={false}
-            {...inputProps}
-            ref={(input) => {
-              if (!input) return;
-              restorePendingSelection(input, pendingSelectionRef);
-              claimFocusInOpenDialog(input);
-            }}
-          />
-          {inputAccessory}
+        <div className={inputTrailing ? "flex shrink-0 items-center pe-2" : "contents"}>
+          <div className={inputTrailing ? "relative min-w-0 flex-1" : "relative"}>
+            <CommandInput
+              autoFocus={false}
+              {...inputProps}
+              ref={(input) => {
+                if (!input) return;
+                restorePendingSelection(input, pendingSelectionRef);
+                claimFocusInOpenDialog(input);
+              }}
+            />
+            {inputAccessory}
+          </div>
+          {inputTrailing}
         </div>
         <CommandPanel
           className={

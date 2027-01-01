@@ -91,6 +91,8 @@ interface ComposerCommandPopoverProps {
   readonly triggerKind: ComposerTriggerKind | null;
   readonly isLoading: boolean;
   readonly error?: string | null;
+  readonly pathNotice?: string | null;
+  readonly retrySearch?: (()=>void) | undefined;
   readonly onSelect: (item: ComposerCommandItem) => void;
 }
 
@@ -259,6 +261,16 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
           </Text>
         </View>
       ) : null}
+      {props.triggerKind==="path" && (props.error || props.pathNotice) ? (
+        <View className="flex-row items-center gap-2 px-3.5 py-2">
+          <Text accessibilityLiveRegion="polite" className="flex-1 text-sm text-foreground-muted">{props.error ?? props.pathNotice}</Text>
+          {props.retrySearch && !props.isLoading ? (
+            <Pressable accessibilityRole="button" className="min-h-11 justify-center px-2 active:opacity-60" onPress={props.retrySearch}>
+              <Text className="font-t3-medium text-primary-text">{m(msg("Retry"))}</Text>
+            </Pressable>
+          ):null}
+        </View>
+      ):null}
       {props.items.length > 0 ? (
         <ScrollView
           className="max-h-[180px]"
@@ -275,7 +287,7 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
             />
           ))}
         </ScrollView>
-      ) : (
+      ) : props.triggerKind==="path" && (props.error || props.pathNotice) ? null : (
         <View className="px-3.5 py-2.5">
           <Text className="text-xs text-foreground-tertiary">
             {props.error ?? emptyText(props.triggerKind, props.isLoading, m)}

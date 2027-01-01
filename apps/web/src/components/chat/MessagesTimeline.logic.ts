@@ -484,6 +484,18 @@ export function isTimelineMinimapTurnVisible(
   );
 }
 
+/** The first turn starting at or after a row in timeline order. */
+export function lowerBoundTurn(rowIndices: ReadonlyArray<number>, row: number): number {
+  let low = 0;
+  let high = rowIndices.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rowIndices[mid]! < row) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function resolveTimelineMinimapCurrentIndex(input: {
   readonly visibleStart: number | null | undefined;
   readonly visibleEnd: number | null | undefined;
@@ -492,15 +504,10 @@ export function resolveTimelineMinimapCurrentIndex(input: {
   if (input.visibleStart == null || input.visibleEnd == null) {
     return null;
   }
-  let precedingIndex: number | null = null;
-  for (const [index, rowIndex] of input.rowIndices.entries()) {
-    if (rowIndex >= input.visibleStart) {
-      // Prefer the first visible user message, otherwise the turn being read.
-      return rowIndex <= input.visibleEnd ? index : precedingIndex;
-    }
-    precedingIndex = index;
-  }
-  return precedingIndex;
+  const index = lowerBoundTurn(input.rowIndices, input.visibleStart);
+  // Prefer the first visible user message, otherwise the turn being read.
+  if (index < input.rowIndices.length && input.rowIndices[index]! <= input.visibleEnd) return index;
+  return index > 0 ? index - 1 : null;
 }
 
 export function resolveTimelineMinimapHasPersistentGutter(sideGutter: number): boolean {
@@ -3233,7 +3240,7 @@ function replaceStreamingMessageRows(
   };
   const patchedGroups = new Map<WorkLogEntry[], WorkLogEntry[]>();
   const patchGroup = (group: WorkLogEntry[]) => {
-    if (!group.some((entry) => thoughts.has(entry.id))) return group;
+    if (thoughts.size === 0 || !group.some((entry) => thoughts.has(entry.id))) return group;
     const patched = patchedGroups.get(group) ?? group.map(patchThought);
     patchedGroups.set(group, patched);
     return patched;
@@ -3323,20 +3330,34 @@ export function computeStableMessagesTimelineRows(
   rows: MessagesTimelineRow[],
   previous: StableMessagesTimelineRowsState,
 ): StableMessagesTimelineRowsState {
-  const next = new Map<string, MessagesTimelineRow>();
-  let anyChanged = rows.length !== previous.byId.size;
+  let result: MessagesTimelineRow[] | undefined;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    const atIndex = previous.result[index];
+    if (atIndex === row) continue;
+    const prevRow = atIndex?.id === row.id ? atIndex : previous.byId.get(row.id);
+    const stable = prevRow && isRowUnchanged(prevRow, row) ? prevRow : row;
+    if (stable !== row) (result ??= rows.slice())[index] = stable;
+  }
+  const stableRows = result ?? rows;
+  if (
+    stableRows.length === previous.result.length &&
+    stableRows.every((row, index) => row === previous.result[index])
+  )
+    return previous;
 
-  const result = rows.map((row, index) => {
-    const prevRow = previous.byId.get(row.id);
-    const nextRow = prevRow && isRowUnchanged(prevRow, row) ? prevRow : row;
-    next.set(row.id, nextRow);
-    if (!anyChanged && previous.result[index] !== nextRow) {
-      anyChanged = true;
-    }
-    return nextRow;
-  });
-
-  return anyChanged ? { byId: next, result } : previous;
+  // Text-only updates keep every id in place. Only pay for the index on a reorder.
+  let byId: Map<string, MessagesTimelineRow> | undefined;
+  return {
+    result: stableRows,
+    get byId() {
+      if (!byId) {
+        byId = new Map();
+        for (const row of stableRows) byId.set(row.id, row);
+      }
+      return byId;
+    },
+  };
 }
 
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {

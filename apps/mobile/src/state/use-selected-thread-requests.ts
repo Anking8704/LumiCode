@@ -217,7 +217,7 @@ function collectAnsweredRequestDrafts(
   );
 }
 
-export function useSelectedThreadRequests() {
+export function useSelectedThreadRequests(request?:string) {
   const m = useMessages();
   const respondToApproval = useAtomCommand(
     threadEnvironment.respondToApproval,
@@ -239,9 +239,9 @@ export function useSelectedThreadRequests() {
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApproval = activePendingApprovals[0] ?? null;
+  const activePendingApproval = activePendingApprovals.find(a=>a.requestId===request) ?? activePendingApprovals[0] ?? null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const activePendingUserInput = activePendingUserInputs.find(q=>q.requestId===request) ?? activePendingUserInputs[0] ?? null;
   const questionServerConfig = useEnvironmentServerConfig(
     activePendingUserInput ? (selectedThreadShell?.environmentId ?? null) : null,
   );
@@ -383,7 +383,9 @@ export function useSelectedThreadRequests() {
       return;
     }
     if (
-      activePendingApprovals.find((approval) => approval.requestId === requestId)
+      appAtomRegistry.get(environmentThreadDetails.pendingRequestsAtom({
+        environmentId:selectedThreadShell.environmentId, threadId:selectedThreadShell.id,
+      }))?.approvals.find((approval) => approval.requestId === requestId)
         ?.responseCapability !== "live"
     ) {
       return;

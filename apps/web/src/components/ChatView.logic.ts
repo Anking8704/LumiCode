@@ -1,3 +1,9 @@
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { createTimelineCache, getMemoryBudget, onReleaseIdleMemory, subscribeMemoryBudget } from "../lib/memoryBudget";
+import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { isThreadPoppedOut } from "../threadPopoutStore";
+import { isThreadRoutePathname } from "../threadRoutes";
+import { registerThreadOverlay } from "./chat/threadOverlayRetention";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -413,27 +419,62 @@ export type HeldThreadTimeline<T extends readonly unknown[]> = {
   entries: T;
 };
 
-const MAX_REMEMBERED_THREAD_TIMELINES = 16;
+const timelines = createTimelineCache();
+let shownThread: ((key: string) => boolean) | undefined;
+const isShown = (key: string) => {
+  const ref = parseScopedThreadKey(key);
+  return shownThread?.(key) || (ref !== null && (isThreadPoppedOut(ref) ||
+    (typeof window !== "undefined" && isThreadRoutePathname(window.location.pathname, ref))));
+};
 
-let rememberedThreadTimelines = new Map<string, HeldThreadTimeline<readonly unknown[]>>();
-let rememberedThreadTimelineOrder: string[] = [];
-
-function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown[]>): void {
-  if (held.threadKey === null) {
-    return;
+// The drawer owner subscribes to terminalOpen. Detach only the view and
+// restore its open preference on return, without closing a session or PTY.
+const parkedDrawers = new Set<string>();
+let hiddenDrawers: readonly string[] = [];
+function trimHiddenDrawers(keep: number) {
+  let released = 0;
+  const store = useTerminalUiStateStore.getState();
+  for (const key of hiddenDrawers.slice(0, Math.max(0, hiddenDrawers.length - keep))) {
+    const ref = parseScopedThreadKey(key);
+    if (!ref || isShown(key) || !store.terminalUiStateByThreadKey[key]?.terminalOpen || parkedDrawers.has(key)) continue;
+    parkedDrawers.add(key);
+    store.setTerminalOpen(ref, false);
+    released++;
   }
-  rememberedThreadTimelines.set(held.threadKey, held);
-  rememberedThreadTimelineOrder = [
-    ...rememberedThreadTimelineOrder.filter((key) => key !== held.threadKey),
-    held.threadKey,
-  ];
-  while (rememberedThreadTimelineOrder.length > MAX_REMEMBERED_THREAD_TIMELINES) {
-    const evicted = rememberedThreadTimelineOrder.shift();
-    if (evicted !== undefined) {
-      rememberedThreadTimelines.delete(evicted);
+  return released;
+}
+
+let timelineExpiry: ReturnType<typeof setTimeout> | undefined;
+function scheduleTimelineExpiry() {
+  clearTimeout(timelineExpiry);
+  if (typeof window === "undefined") return;
+  timelineExpiry = setTimeout(() => {
+    timelines.trim(getMemoryBudget(), isShown);
+  }, getMemoryBudget().snapshotIdleMs);
+}
+
+registerThreadOverlay((shown) => {
+  shownThread = shown;
+  scheduleTimelineExpiry();
+  for (const key of parkedDrawers) {
+    const ref = parseScopedThreadKey(key);
+    const store = useTerminalUiStateStore.getState();
+    if (!ref || !store.terminalUiStateByThreadKey[key]) parkedDrawers.delete(key);
+    else if (shown(key)) {
+      parkedDrawers.delete(key);
+      store.setTerminalOpen(ref, true);
     }
   }
-}
+});
+
+subscribeMemoryBudget(() => {
+  const budget = getMemoryBudget();
+  trimHiddenDrawers(budget.hiddenDrawers);
+  timelines.trim(budget, isShown);
+  scheduleTimelineExpiry();
+});
+onReleaseIdleMemory("drawers", () => trimHiddenDrawers(0));
+onReleaseIdleMemory("timelines", () => timelines.trim(getMemoryBudget(), isShown, true));
 
 export function rememberReadyThreadTimeline<T extends readonly unknown[]>(
   held: HeldThreadTimeline<T>,
@@ -441,7 +482,7 @@ export function rememberReadyThreadTimeline<T extends readonly unknown[]>(
   if (held.threadKey === null || held.entries.length === 0) {
     return;
   }
-  rememberThreadTimelineEntries(held);
+  timelines.remember(held.threadKey, held.entries, getMemoryBudget(), isShown);
 }
 
 export function peekRememberedThreadTimeline<T extends readonly unknown[]>(
@@ -450,12 +491,12 @@ export function peekRememberedThreadTimeline<T extends readonly unknown[]>(
   if (threadKey === null) {
     return null;
   }
-  return (rememberedThreadTimelines.get(threadKey)?.entries as T | undefined) ?? null;
+  return (timelines.get(threadKey) as T | undefined) ?? null;
 }
 
 export function resetHeldThreadTimeline(): void {
-  rememberedThreadTimelines = new Map();
-  rememberedThreadTimelineOrder = [];
+  clearTimeout(timelineExpiry);
+  timelines.clear();
 }
 
 export function resolveThreadSwitchTimeline<T extends readonly unknown[]>(input: {
@@ -654,12 +695,14 @@ export function reconcileMountedTerminalThreadIds(input: {
   );
   const maxHiddenThreadCount = Math.max(
     0,
-    input.maxHiddenThreadCount ?? MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
+    Math.min(input.maxHiddenThreadCount ?? MAX_HIDDEN_MOUNTED_TERMINAL_THREADS, getMemoryBudget().hiddenDrawers),
   );
   const nextThreadIds =
     hiddenThreadIds.length > maxHiddenThreadCount
-      ? hiddenThreadIds.slice(-maxHiddenThreadCount)
+      ? hiddenThreadIds.slice(hiddenThreadIds.length - maxHiddenThreadCount)
       : hiddenThreadIds;
+  // Pop-outs own only the visible drawer and have no open-thread list.
+  if (input.openThreadIds.length > 0) hiddenDrawers = nextThreadIds.slice();
 
   if (
     input.activeThreadId &&

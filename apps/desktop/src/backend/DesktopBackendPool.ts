@@ -13,6 +13,7 @@ import * as FiberHandle from "effect/FiberHandle";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -102,6 +103,7 @@ export class DesktopBackendPool extends Context.Service<
     readonly get: (id: BackendInstanceId) => Effect.Effect<Option.Option<DesktopBackendInstance>>;
     readonly list: Effect.Effect<readonly DesktopBackendInstance[]>;
     readonly primary: Effect.Effect<DesktopBackendInstance>;
+    readonly subscribeBootstrapChanges: Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>;
     readonly register: (
       spec: BackendInstanceSpec,
     ) => Effect.Effect<DesktopBackendInstance, DesktopBackendPoolInstanceAlreadyRegisteredError>;
@@ -155,8 +157,6 @@ export const layer = Layer.effect(
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const { primaryBackendStartup, databaseMigrationProgress } = yield* DesktopState.DesktopState;
     const recovery = yield* makeRecovery;
-    // Parent instance scopes to the pool so shutdown runs stop finalizers before the OS kills backends.
-    const layerScope = yield* Scope.Scope;
     const factoryContext = yield* Effect.context<BackendInstanceFactoryRequirements>();
     const homeOwnerContext = yield* Effect.context<
       FileSystem.FileSystem | Path.Path | DesktopEnvironment.DesktopEnvironment
@@ -249,7 +249,7 @@ export const layer = Layer.effect(
       },
     );
 
-    const primary = yield* DesktopBackendManager.makeBackendInstance({
+    const primarySpec: BackendInstanceSpec = {
       id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
       // Resolve lazily: startup loads persisted settings after pool initialization.
       label: configuration.resolvePrimaryLabel,
@@ -299,8 +299,47 @@ export const layer = Layer.effect(
           ),
           Effect.andThen(electronApp.quit),
         ),
-    });
+    };
+    return yield* makeRegistry(primarySpec, (spec, scope) =>
+      // Install the instance scope inside the captured context so stop/restart finalizers stay local.
+      DesktopBackendManager.makeBackendInstance(spec).pipe(
+        Scope.provide(scope),
+        Effect.provide(factoryContext),
+      ),
+    );
+  }),
+);
 
+export const makeRegistry = Effect.fn("DesktopBackendPool.makeRegistry")(
+  function* (
+    primarySpec: BackendInstanceSpec,
+    create: (spec: BackendInstanceSpec, scope: Scope.Scope) => Effect.Effect<DesktopBackendInstance>,
+  ) {
+    const layerScope = yield* Scope.Scope;
+    const changes = yield* PubSub.unbounded<void>();
+    yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
+    const invalidate = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
+    const makeInstance = Effect.fn("DesktopBackendPool.makeInstance")(function* (
+      spec: BackendInstanceSpec,
+      scope: Scope.Scope,
+    ) {
+      let active = true;
+      const changed = Effect.suspend(() => active ? invalidate : Effect.void);
+      const instance = yield* create({
+        ...spec,
+        onReady: (url, pid) => (spec.onReady?.(url, pid) ?? Effect.void).pipe(Effect.ensuring(changed)),
+        onShutdown: () => (spec.onShutdown?.() ?? Effect.void).pipe(Effect.ensuring(changed)),
+        onStartupFailure: (failure) =>
+          (spec.onStartupFailure?.(failure) ?? Effect.void).pipe(Effect.ensuring(changed)),
+        onPreflightFailed: (failure) =>
+          (spec.onPreflightFailed?.(failure) ?? Effect.succeed(false)).pipe(Effect.ensuring(changed)),
+        onStateDirOwned: (run) => (spec.onStateDirOwned?.(run) ?? Effect.void).pipe(Effect.ensuring(changed)),
+      }, scope);
+      // Registered last so a stop during scope closure cannot announce an already removed instance.
+      yield* Scope.addFinalizer(scope, Effect.sync(() => { active = false; }));
+      return instance;
+    });
+    const primary = yield* makeInstance(primarySpec, layerScope);
     const instancesRef = yield* SynchronizedRef.make<
       ReadonlyMap<BackendInstanceId, RegisteredInstance>
     >(
@@ -335,12 +374,8 @@ export const layer = Layer.effect(
               ] as const);
             }
             return Effect.gen(function* () {
-              // Provide the child Scope last so the captured pool Scope cannot shadow it and orphan stop/restart finalizers.
               const instanceScope = yield* Scope.fork(layerScope, "sequential");
-              const instance = yield* DesktopBackendManager.makeBackendInstance(spec).pipe(
-                Scope.provide(instanceScope),
-                Effect.provide(factoryContext),
-              );
+              const instance = yield* makeInstance(spec, instanceScope);
               const next = new Map(current);
               next.set(spec.id, {
                 _tag: "Active",
@@ -356,7 +391,7 @@ export const layer = Layer.effect(
         ).pipe(
           Effect.flatMap((result) =>
             result._tag === "Registered"
-              ? Effect.succeed(result.instance)
+              ? Effect.as(invalidate, result.instance)
               : Deferred.await(result.done).pipe(Effect.andThen(register(spec))),
           ),
         ),
@@ -410,10 +445,11 @@ export const layer = Layer.effect(
           next as ReadonlyMap<BackendInstanceId, RegisteredInstance>,
         ] as const);
       }).pipe(Effect.andThen(Deferred.succeed(done, undefined)), Effect.asVoid);
-      yield* Option.match(action.entry.scope, {
+      const close = Option.match(action.entry.scope, {
         onNone: () => Effect.void,
         onSome: (scope) => Scope.close(scope, Exit.void).pipe(Effect.ignore),
-      }).pipe(Effect.ensuring(finish));
+      });
+      yield* invalidate.pipe(Effect.ensuring(close), Effect.ensuring(finish));
     });
 
     return DesktopBackendPool.of({
@@ -433,10 +469,11 @@ export const layer = Layer.effect(
         ),
       ),
       primary: Effect.succeed(primary),
+      subscribeBootstrapChanges: PubSub.subscribe(changes),
       register,
       unregister,
     });
-  }),
+  },
 );
 
 export const layerTest = (
@@ -458,6 +495,7 @@ export const layerTest = (
         }),
         list: Effect.succeed(Array.from(byId.values())),
         primary: Effect.succeed(primary),
+        subscribeBootstrapChanges: PubSub.unbounded<void>().pipe(Effect.flatMap(PubSub.subscribe)),
         register: Effect.fn("DesktopBackendPool.register")(function () {
           return Effect.die("DesktopBackendPool.layerTest does not support register");
         }),

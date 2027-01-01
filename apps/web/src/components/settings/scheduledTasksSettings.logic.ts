@@ -11,6 +11,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskSendMode,
   type ScheduledTaskUpsertSchedule,
+  reportedScheduledRunStatus,
   scheduledTaskThreadMode,
   type ModelSelection,
   type RuntimeMode,
@@ -112,6 +113,7 @@ const decodeScheduledTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
 export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
   environmentId?: EnvironmentId | undefined;
   taskId?: ScheduledTaskId | undefined;
+  playbook?: string | undefined;
 } {
   // A present but invalid key decodes to explicit undefined so the router's search merge cannot
   // keep the raw value; an absent key stays absent so retainSettingsScope still carries the scope.
@@ -121,6 +123,9 @@ export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
       : {}),
     ...(Object.hasOwn(raw, "taskId")
       ? { taskId: Option.getOrUndefined(decodeScheduledTaskId(raw.taskId)) }
+      : {}),
+    ...(Object.hasOwn(raw, "playbook")
+      ? { playbook: typeof raw.playbook === "string" ? raw.playbook : undefined }
       : {}),
   };
 }
@@ -465,6 +470,44 @@ export function defaultScheduledTaskProjectId<
       (scopedToProject ? scopedProjects[0] : undefined)
     )?.id ?? ""
   );
+}
+
+type OverviewTask = Pick<ScheduledTask,
+  "title" | "enabled" | "blockedByPolicy" | "nextRunAt" | "lastRunAt" |
+  "lastRunStatus" | "lastRunQueued" | "lastRunInProgress"
+>;
+
+export function scheduledTaskOverview(tasks: readonly OverviewTask[], now: number) {
+  let enabled = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let next: { title: string; at: number } | null = null;
+  for (const task of tasks) {
+    if (task.enabled) {
+      enabled++;
+      const at = task.nextRunAt ? Date.parse(task.nextRunAt) : NaN;
+      if (!task.blockedByPolicy && Number.isFinite(at) && (!next || at < next.at)) {
+        next = { title: task.title, at };
+      }
+    }
+    if (!task.lastRunAt || !(Date.parse(task.lastRunAt) >= now - 86_400_000)) continue;
+    const status = reportedScheduledRunStatus(task);
+    if (status === "succeeded") succeeded++;
+    if (status === "failed") failed++;
+  }
+  return { enabled, paused: tasks.length - enabled, succeeded, failed, next };
+}
+
+export function scheduledClock(milliseconds: number) {
+  const total = Math.max(0, Math.ceil(milliseconds / 1000));
+  return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+    .map((value) => String(value).padStart(2, "0")).join(":");
+}
+
+export function scheduledRunDuration(startedAt: string | null, completedAt: string | null | undefined) {
+  if (!startedAt || !completedAt) return null;
+  const elapsed = Date.parse(completedAt) - Date.parse(startedAt);
+  return Number.isFinite(elapsed) && elapsed >= 0 ? scheduledClock(elapsed) : null;
 }
 
 /** formatRelativeTime handles only the past; upcoming runs need future labels. */

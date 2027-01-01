@@ -197,6 +197,10 @@ export const make = Effect.gen(function* () {
 
   // Refreshing goes through `get`, which restarts the map's idle timer, so idleness is measured
   // from the last search, not the last refresh.
+  // Avoid spawning Git for every character in a path. Only cache successful
+  // negative lookups: a stale positive could point at a replaced checkout.
+  const noNestedWorktreesUntil = new Map<string, number>();
+  let worktreeGeneration = 0;
   const lastSearchedAt = new Map<string, number>();
   const indexIdleMillis = Duration.toMillis(WorkspaceSearchIndex.WORKSPACE_INDEX_IDLE_TTL);
   const passiveRefreshActiveMillis = Duration.toMillis(PASSIVE_REFRESH_ACTIVE_WINDOW);
@@ -213,6 +217,8 @@ export const make = Effect.gen(function* () {
       const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(
         Effect.orElseSucceed(() => cwd),
       );
+      noNestedWorktreesUntil.delete(normalizedCwd);
+      worktreeGeneration++;
       for (const variant of WorkspaceSearchIndex.WORKSPACE_SEARCH_INDEX_VARIANTS) {
         const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, variant);
         if (!(yield* RcMap.has(workspaceSearchIndexes.rcMap, indexKey))) {
@@ -376,6 +382,9 @@ export const make = Effect.gen(function* () {
     ) {
       return [];
     }
+    const now = yield* Clock.currentTimeMillis;
+    if ((noNestedWorktreesUntil.get(cwd) ?? -Infinity) > now) return [];
+    const generation = worktreeGeneration;
     const listWorktrees = (args: ReadonlyArray<string>) =>
       vcsProcess
         .run({
@@ -413,6 +422,16 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
+    if (worktreeRoots.length === 0) {
+      if (generation === worktreeGeneration) {
+        noNestedWorktreesUntil.delete(cwd);
+        if (noNestedWorktreesUntil.size >= 16) {
+          noNestedWorktreesUntil.delete(noNestedWorktreesUntil.keys().next().value!);
+        }
+        noNestedWorktreesUntil.set(cwd, now + 1500);
+      }
+      return [];
+    }
     const isFile = (candidate: string) =>
       Effect.promise(async () => {
         const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);

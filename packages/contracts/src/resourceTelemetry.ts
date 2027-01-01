@@ -42,9 +42,30 @@ export const HostPressureSevereSince = Schema.Struct({
 });
 export type HostPressureSevereSince = typeof HostPressureSevereSince.Type;
 
+export const HostMemorySnapshot = Schema.Struct({
+  totalMemoryBytes: NonNegativeInt,
+  availableMemoryBytes: NonNegativeInt,
+  commit: Schema.optionalKey(Schema.Struct({
+    usedBytes: NonNegativeInt,
+    limitBytes: PositiveInt,
+  })),
+});
+export type HostMemorySnapshot = typeof HostMemorySnapshot.Type;
+
+export const ProcessMemoryBreakdown = Schema.Struct({
+  main: NonNegativeInt,
+  renderer: NonNegativeInt,
+  server: NonNegativeInt,
+  agents: NonNegativeInt,
+  preview: NonNegativeInt,
+  totalBytes: NonNegativeInt,
+});
+export type ProcessMemoryBreakdown = typeof ProcessMemoryBreakdown.Type;
+
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
   memory: HostPressureLevel,
+  memorySnapshot: Schema.optionalKey(HostMemorySnapshot),
   /** Runnable work waiting for a CPU. */
   cpu: HostPressureLevel,
   /** Work waiting on storage reads and writes. */
@@ -668,6 +689,7 @@ export const ResourceTelemetrySnapshot = Schema.Struct({
   sampleIntervalMs: NonNegativeInt,
   processes: Schema.Array(ResourceTelemetryProcess),
   groups: ResourceTelemetryGroups,
+  memoryBreakdown: Schema.optionalKey(ProcessMemoryBreakdown),
   power: HostPowerSnapshot,
   speedLimitPercent: Schema.Option(Schema.Number),
   attribution: ResourceAttributionSnapshot,

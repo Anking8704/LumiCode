@@ -319,6 +319,9 @@ export function layerWithRegistry<Error>(
         {
           // Replays were recorded without prompt suggestions, which ask the provider for more.
           promptSuggestionsEnabled: false,
+          // Recorded provider prompts predate the per-turn host snapshot and cleanup policy.
+          enforceResourceGuard: false,
+          enforcePostTaskCleanup: false,
           responseStreamingMode: options.responseStreamingMode ?? "turn",
           ...(options.continueThreadsAfterServerUpdate === undefined
             ? {}

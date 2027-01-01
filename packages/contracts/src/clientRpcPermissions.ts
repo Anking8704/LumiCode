@@ -1,8 +1,11 @@
 import * as Schema from "effect/Schema";
+import { ARTIFACT_CATEGORIES, ArtifactCleanupInput } from "./artifactCleanup.ts";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -18,7 +21,9 @@ import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
-export const CLIENT_GUARDED_RPC_SCOPES = {
+const CLIENT_COMMAND_RPC_SCOPES = {
+  [WS_METHODS.agentSessionsInspectPath]: AuthFilesystemReadScope,
+  [WS_METHODS.agentSessionsImportSelected]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverDetectChinaProviders]: AuthProvidersManageScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
@@ -31,6 +36,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
+  [WS_METHODS.serverCleanupArtifacts]: AuthEnvironmentMaintainScope,
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
@@ -116,17 +122,63 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dropBoxCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dropBoxList]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dropBoxMark]: AuthOrchestrationOperateScope,
+  [WS_METHODS.dropBoxRemove]: AuthOrchestrationOperateScope,
 } as const;
-export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
+export type ClientGuardedRpcTag = keyof typeof CLIENT_COMMAND_RPC_SCOPES;
 
+// The server imports this entire map. Query atoms do not install the command permission
+// guard, so keep their server read scopes out of the command-only tag union.
+export const CLIENT_GUARDED_RPC_SCOPES = {
+  ...CLIENT_COMMAND_RPC_SCOPES,
+  [WS_METHODS.agentSessionsBrowse]: AuthFilesystemReadScope,
+  [WS_METHODS.agentSessionsPreview]: AuthFilesystemReadScope,
+  [WS_METHODS.threadsFullTextSearch]: AuthOrchestrationReadScope,
+  [WS_METHODS.scheduledTasksRunHistory]: AuthOrchestrationReadScope,
+} as const;
+
+const decodeArtifactCleanup = Schema.decodeUnknownSync(ArtifactCleanupInput);
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+
+export function requiredScopesForArtifactCleanup(
+  input?: ArtifactCleanupInput,
+): readonly AuthEnvironmentScope[] {
+  // Without an explicit dryRun input, require the conservative full-delete union.
+  const dryRun = input !== undefined && input.dryRun !== false;
+  const categories = input?.categories ?? ARTIFACT_CATEGORIES;
+  const scopes = new Set<AuthEnvironmentScope>();
+  for (const category of categories) {
+    switch (category) {
+      case "oldReleasePackages":
+        scopes.add(AuthFilesystemReadScope);
+        if (!dryRun) scopes.add(AuthFilesystemWriteScope);
+        break;
+      case "unusedManagedTools":
+        scopes.add(AuthProvidersManageScope);
+        if (!dryRun) scopes.add(AuthEnvironmentMaintainScope);
+        break;
+      case "tempBuildArtifacts":
+        scopes.add(AuthEnvironmentMaintainScope);
+        break;
+    }
+  }
+  if (scopes.size === 0) scopes.add(AuthEnvironmentMaintainScope);
+  return [...scopes];
+}
 
 export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (method === WS_METHODS.serverCleanupArtifacts) {
+    return requiredScopesForArtifactCleanup(
+      input === undefined ? undefined : decodeArtifactCleanup(input),
+    );
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)
@@ -152,7 +204,7 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
-  return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
-    ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
+  return Object.hasOwn(CLIENT_COMMAND_RPC_SCOPES, method)
+    ? [CLIENT_COMMAND_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];
 }

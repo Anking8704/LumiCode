@@ -7,6 +7,8 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
+  inboxActiveOrder,
+  workingThreadSendTime,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
 } from "./threadInbox.ts";
@@ -19,6 +21,7 @@ import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import { isShownUnderParent, movedThreadCopyKeys } from "./threadShell.ts";
 import {
+  activeThreadSortKey,
   sortActiveThreadsByOrderKey,
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
@@ -197,8 +200,78 @@ export interface ThreadListPartition<T> {
   readonly nextSnoozeWakeAt: string | null;
 }
 
+// Cache only a single ordering per shelf. Membership, visibility and snooze decisions
+// are always live; groups can depend on members of other shelves and bypass this cache.
+function createShelfOrder<T extends PartitionableThread>() {
+  let source: readonly T[] = [];
+  let sorted: readonly T[] = [];
+  let keys: (number | string)[] = [];
+  let positions: number[] = [];
+  let mode: "active" | "inbox" | "send" | undefined;
+  return (
+    rows: readonly T[],
+    kind: NonNullable<typeof mode>,
+    input: PartitionThreadListInput<T>,
+    sort: () => readonly T[],
+  ) => {
+    const key =
+      kind === "send"
+        ? workingThreadSendTime
+        : kind === "inbox"
+          ? inboxActiveOrder(input.inboxReturnAt).key
+          : activeThreadSortKey;
+    if (mode === kind && rows.length === source.length) {
+      let next: T[] | undefined;
+      let valid = true;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        const prior = source[i]!;
+        // An observed inbox return can change without the thread itself changing.
+        if (row === prior && kind !== "inbox") continue;
+        if (
+          row.id !== prior.id ||
+          row.environmentId !== prior.environmentId ||
+          key(row) !== keys[i]
+        ) {
+          valid = false;
+          break;
+        }
+        if (row !== prior) (next ??= sorted.slice())[positions[i]!] = row;
+      }
+      if (valid) {
+        source = rows;
+        if (next) sorted = next;
+        return sorted;
+      }
+    }
+    const ordered = sort();
+    const index = new Map<T, number>();
+    for (let i = 0; i < ordered.length; i++) index.set(ordered[i]!, i);
+    positions = rows.map((row) => index.get(row)!);
+    keys = rows.map((row) => key(row));
+    mode = kind;
+    source = rows;
+    sorted = ordered;
+    return ordered;
+  };
+}
+
+export function createThreadListPartitioner<T extends PartitionableThread>() {
+  const cache = {
+    active: createShelfOrder<T>(),
+    working: createShelfOrder<T>(),
+    settled: createMemoizedSettledThreadSorter<T>(),
+  };
+  return (input: PartitionThreadListInput<T>) => partitionThreadList(input, cache);
+}
+
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
+  cache?: {
+    active: ReturnType<typeof createShelfOrder<T>>;
+    working: ReturnType<typeof createShelfOrder<T>>;
+    settled: ReturnType<typeof createMemoizedSettledThreadSorter<T>>;
+  },
 ): ThreadListPartition<T> {
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
     environmentId: input.environmentId,
@@ -215,7 +288,10 @@ export function partitionThreadList<T extends PartitionableThread>(
   const settled: T[] = [];
 
   for (const thread of visibleThreads) {
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const key =
+      input.overrideThread || queuedThreadKeys
+        ? scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+        : "";
     const overridden = input.overrideThread?.(thread, key) ?? null;
     if (overridden !== null) {
       pushToSection(
@@ -251,19 +327,35 @@ export function partitionThreadList<T extends PartitionableThread>(
   placePinnedGroups(pinned, active);
   const pinnedThreads = adjacentGroupMembers(sortPinnedThreadsByOrderKey(pinned));
   // Project folders show flat rows, so hidden groups must not change send order.
-  const activeThreads = input.sortActiveBySend
-    ? sortWorkingThreadsBySend(active)
-    : adjacentGroupMembers(
-        workingShelfEnabled
-          ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
-          : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
-        true,
-      );
-  const workingThreads = adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
+  const sortActive = () =>
+    input.sortActiveBySend
+      ? sortWorkingThreadsBySend(active)
+      : adjacentGroupMembers(
+          workingShelfEnabled
+            ? sortInboxThreadsByReturn(active, input.inboxReturnAt, visibleThreads)
+            : sortActiveThreadsByOrderKey(active, undefined, visibleThreads),
+          true,
+        );
+  const canReuseOrder =
+    cache && !input.overrideThread && !visibleThreads.some((thread) => thread.group);
+  const activeThreads =
+    canReuseOrder && active.length > 1
+      ? cache.active(
+          active,
+          input.sortActiveBySend ? "send" : workingShelfEnabled ? "inbox" : "active",
+          input,
+          sortActive,
+        )
+      : sortActive();
+  const sortWorking = () => adjacentGroupMembers(sortWorkingThreadsBySend(working), true);
+  const workingThreads =
+    canReuseOrder && working.length > 1
+      ? cache.working(working, "send", input, sortWorking)
+      : sortWorking();
   const snoozedByWake = sortSnoozedThreads(snoozed);
   const snoozedThreads = adjacentGroupMembers(snoozedByWake, true);
   // Settled stays in settled order: the shelf pages by thread, then gathers each page's groups.
-  const settledThreads = (input.sortSettled ?? sortSettledThreads)(settled);
+  const settledThreads = (input.sortSettled ?? cache?.settled ?? sortSettledThreads)(settled);
   // Read before grouping: listing groups first can put a later wake on the first row.
   const nextSnoozeWakeAt =
     snoozedByWake.find((thread) => thread.snoozedUntil != null)?.snoozedUntil ?? null;

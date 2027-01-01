@@ -123,6 +123,9 @@ import {
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
+import { DropBoxHost } from "./features/sharing/DropBoxHost";
+import { installSyncTimes } from "./connection/last-sync";
+import { installCompanion } from "./features/agent-awareness/companion";
 import { androidUpdater, installAndroidUpdateChecks } from "./features/updates/androidUpdateClient";
 import { perfProbe } from "./features/development/perf-probe-hooks";
 
@@ -247,6 +250,8 @@ const appServiceDisposers = [
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
+  installCompanion(),
+  installSyncTimes(),
   installAppShortcuts(linkToAppPath),
   androidUpdater ? installAndroidUpdateChecks() : installAppUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
@@ -399,6 +404,7 @@ function AppContent() {
                   theme={navigationTheme}
                   onStateChange={handleNavigationStateChange}
                 />
+                <DropBoxHost open={linkToAppPath}/>
                 <Dialog.Host />
                 <ThreadArrangementHost />
                 <AccountSheetHost />

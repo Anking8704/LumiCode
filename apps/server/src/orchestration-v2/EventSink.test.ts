@@ -552,6 +552,48 @@ const {
 } = makePersistenceLayers();
 
 describe("EventSinkV2 batching and isolation", () => {
+  it.effect("touches a thread once per contiguous snapshot run across statement flushes", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const left = makeThread(ThreadId.make("touch:left"), now);
+      const right = makeThread(ThreadId.make("touch:right"), now);
+      yield* sink.write({
+        events: [threadCreatedEvent("left", left), threadCreatedEvent("right", right)],
+      });
+      yield* sql`CREATE TEMP TABLE touches(thread_id TEXT, stamp TEXT)`;
+      yield* sql`CREATE TEMP TRIGGER count_thread_touches AFTER UPDATE OF updated_at
+        ON orchestration_v2_projection_threads BEGIN
+        INSERT INTO touches VALUES (NEW.thread_id, NEW.updated_at);
+      END`;
+      const events = Array.from({ length: 70 }, (_, i) => {
+        const id = i === 67 ? right.id : left.id;
+        const at = DateTime.add(now, { seconds: i + 1 });
+        return messageUpdatedEvent(
+          `snapshot:${i}`,
+          makeMessage(id, MessageId.make(`message:${i}`), at, {
+            text: String(i),
+            streaming: true,
+          }),
+          at,
+        );
+      });
+      const saved = yield* sink.write({ events });
+      assert.equal(saved.length, events.length);
+      assert.deepEqual(
+        yield* sql`SELECT * FROM touches ORDER BY rowid`,
+        [66, 67, 69].map((i) => ({
+          thread_id: events[i]!.threadId,
+          stamp: DateTime.formatIso(events[i]!.occurredAt),
+        })),
+      );
+      assert.deepEqual((yield* projections.getThread(left.id)).updatedAt, events[69]!.occurredAt);
+      assert.deepEqual((yield* projections.getThread(right.id)).updatedAt, events[67]!.occurredAt);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect(
     "commits an ordered provider batch atomically and publishes only after the outer commit",
     () =>

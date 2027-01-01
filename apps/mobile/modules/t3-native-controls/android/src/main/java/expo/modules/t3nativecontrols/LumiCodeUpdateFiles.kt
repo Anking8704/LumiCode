@@ -58,47 +58,50 @@ internal object LumiCodeUpdateFiles {
     }
   }
 
+  fun partial(cache: File, name: String, expected: ApkDigest): File {
+    version(name)
+    require(expected.size in 1..MAX_APK_BYTES && Regex("[0-9a-f]{64}").matches(expected.sha256))
+    val root = directory(cache)
+    val part = File(root, "$name." + expected.size + "." + expected.sha256 + ".part")
+    require(part.canonicalFile == part)
+    root.listFiles()?.filter { it != part && (apkName.matches(it.name) || it.name.endsWith(".part")) }
+      ?.forEach { it.delete() }
+    if (part.length() > expected.size) check(part.delete())
+    return part
+  }
+
   fun save(
-    cache: File,
-    name: String,
-    input: InputStream,
-    size: Long,
-    checkActive: () -> Unit,
-    onProgress: (Int) -> Unit
+    part: File, name: String, input: InputStream, expected: ApkDigest, offset: Long,
+    checkActive: () -> Unit, onProgress: (Int) -> Unit
   ): File {
     version(name)
-    require(size in 1..MAX_APK_BYTES)
-    val root = directory(cache)
-    val target = File(root, name)
-    require(target.canonicalFile == target)
-    root.listFiles()?.filter { apkName.matches(it.name) || it.name.endsWith(".part") }
-      ?.forEach { it.delete() }
-    val temp = File.createTempFile("apk-", ".part", root)
-    try {
-      temp.outputStream().use { output ->
-        val buffer = ByteArray(BUFFER_BYTES)
-        var total = 0L
-        var previous = -1
-        while (true) {
-          checkActive()
-          val count = input.read(buffer)
-          if (count == -1) break
-          total += count
-          require(total <= size)
-          output.write(buffer, 0, count)
-          val percent = (100 * total / size).toInt()
-          if (previous != percent) {
-            onProgress(percent)
-            previous = percent
-          }
+    val target = File(part.parentFile, name)
+    require(target.canonicalFile == target && part.canonicalFile == part)
+    require(offset == 0L || offset == part.length())
+    val size = expected.size
+    var total = offset
+    java.io.FileOutputStream(part, offset > 0).use { output ->
+      val buffer = ByteArray(BUFFER_BYTES)
+      var previous = -1
+      while (true) {
+        checkActive()
+        val count = input.read(buffer)
+        if (count == -1) break
+        total += count
+        require(total <= size)
+        output.write(buffer, 0, count)
+        val percent = (100 * total / size).toInt()
+        if (previous != percent) {
+          onProgress(percent)
+          previous = percent
         }
-        require(total == size)
       }
-      checkActive()
-      check(temp.renameTo(target))
-      return target
-    } finally {
-      temp.delete()
     }
+    checkActive()
+    require(total == size)
+    requireDigest(part, expected)
+    checkActive()
+    check(part.renameTo(target))
+    return target
   }
 }

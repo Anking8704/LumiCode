@@ -14,12 +14,19 @@ import {
   type HostPressure,
   type HostPressureAgent,
   type HostPressureKind,
+  type ResourceTelemetrySnapshot,
   hostPressureRanking,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, plural, part } from "gt-react";
-import { CalendarClockIcon, CircleCheckIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
-import { memo, useId } from "react";
+import { CalendarClockIcon, CircleCheckIcon, ClockIcon, MemoryStickIcon, EraserIcon, TriangleAlertIcon } from "lucide-react";
+import { memo, useEffect, useId, useState } from "react";
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { releaseIdleMemory, type MemoryProfile } from "../../lib/memoryBudget";
+import { useResourceTelemetry } from "../../lib/resourceTelemetryState";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { cn } from "../../lib/utils";
+import { memoryWithPreviewGuests, physicalMemoryPercent, type PreviewProcesses } from "../settings/ResourceTelemetryDiagnostics.logic";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -48,8 +55,10 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
   const gt = useGT();
   const dismissLabelId = useId();
   const configs = useServerConfigs();
+  const localId = useAtomValue(localEnvironmentIdAtom);
   const pressures = useAtomValue(environmentHostPressureAtom);
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const [open, setOpen] = useState(false);
   const [dismissals, setDismissals] = useLocalStorage(DISMISSALS_KEY, [], HostPressureDismissals);
   // A timed hide ends on the minute it is due.
   const now = Date.parse(`${useNowMinute()}:00Z`);
@@ -64,17 +73,29 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
       : [];
   });
   const only = strained.length === 1 ? strained[0]! : null;
-  if (strained.length === 0) return null;
+  const live = (id: EnvironmentId) => presentations.get(id)?.connection.phase === "connected";
+  const target = only?.environmentId ?? (localId && live(localId) ? localId :
+    [...configs.keys()].find(live) ?? null);
+  const pressure = target ? pressures.get(target) : undefined;
+  const memory = pressure?.memorySnapshot;
+  const percent = physicalMemoryPercent(memory);
+  const alert = strained.length > 0;
+  const severe = strained.some((entry) => entry.kinds.some((kind) => entry.pressure[kind] === "severe"));
+  const title = memory && percent !== null
+    ? gt`Memory · ${{ percent }}% used · ${{ available: formatBytes(memory.availableMemoryBytes) }} available`
+    : gt`Memory`;
   // One icon in the footer utility row, so warnings never shift the thread list above.
   const fullTitle =
-    only === null ? machinesTitle(gt, strained) : kindTitle(gt, only.kinds[0]!, only.label);
+    !alert ? title : only === null ? machinesTitle(gt, strained) : kindTitle(gt, only.kinds[0]!, only.label);
   // The click time, not the minute tick, so an hour is a full hour.
-  const hide = (choice: HostPressureHide) =>
+  const hide = (choice: HostPressureHide) => {
+    setOpen(false);
     setDismissals((current) => hideHostPressure(current, strained, choice, Date.now()));
+  };
   const canHideUntilClear = canHideHostPressureUntilClear(strained);
   return (
     <SidebarMenuItem className="ms-auto shrink-0 [[data-sidebar-update]+&]:ms-0 @max-[14.5rem]:[[data-sidebar-update]+&]:-ms-0.5">
-      <Popover>
+      <Popover open={open} onOpenChange={setOpen}>
         <SharedTooltipTrigger
           render={
             <PopoverTrigger
@@ -83,18 +104,34 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
                   size="icon"
                   type="button"
                   aria-label={fullTitle}
-                  data-host-pressure={strained.map((entry) => entry.environmentId).join(" ")}
+                  data-host-pressure={alert ? strained.map((entry) => entry.environmentId).join(" ") : undefined}
+                  data-memory-pressure={pressure?.memory ?? "unknown"}
                 />
               }
             />
           }
           label={fullTitle}
         >
-          <span className="inline-flex text-warning-foreground">
-            <TriangleAlertIcon className="size-4" />
+          <span aria-hidden className={cn("relative inline-flex h-5 w-4 flex-col items-center justify-center gap-0.5",
+            severe ? "text-destructive-foreground motion-safe:animate-pulse motion-safe:[animation-iteration-count:3]" :
+            alert || pressure?.memory === "elevated" ? "text-warning-foreground" : "text-muted-foreground")}>
+            {alert ? <TriangleAlertIcon className="size-3.5" /> : <MemoryStickIcon className="size-3.5" />}
+            {percent !== null && (
+              <span className="h-0.5 w-4 overflow-hidden rounded-full bg-current/20">
+                <span className="block h-full rounded-full bg-current" style={{ width: `${percent}%` }} />
+              </span>
+            )}
           </span>
         </SharedTooltipTrigger>
-        <PopoverPopup side="top" align="end" padding="compact" width="md">
+        <PopoverPopup side="top" align="end" padding="none" width="md">
+          <div className="max-h-[min(80dvh,var(--available-height))] overflow-y-auto p-4">
+            <div className="mb-3 flex items-center gap-2">
+              <MemoryStickIcon aria-hidden className="size-4 text-muted-foreground" />
+              <PopoverTitle><T>Memory</T></PopoverTitle>
+              {target && <span className="ms-auto truncate text-2xs text-muted-foreground">{configs.get(target)?.environment.label}</span>}
+            </div>
+            {open && <LiveMemoryDashboard environmentId={target} pressure={pressure} />}
+            {alert && <div className="mt-4 border-t border-border/60 pt-3">
           {only === null ? (
             <MachinesDetails strained={strained} />
           ) : (
@@ -138,11 +175,172 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
               </Button>
             </div>
           </div>
+            </div>}
+          </div>
         </PopoverPopup>
       </Popover>
     </SidebarMenuItem>
   );
 });
+
+function LiveMemoryDashboard(props: { environmentId: EnvironmentId | null; pressure: HostPressure | undefined }) {
+  const telemetry = useResourceTelemetry(props.environmentId);
+  return <MemoryDashboard {...props} snapshot={telemetry.data} pending={telemetry.isPending} />;
+}
+
+function usePreviewProcesses(environmentId: EnvironmentId | null, snapshot: ResourceTelemetrySnapshot | null) {
+  const localId = useAtomValue(localEnvironmentIdAtom);
+  const [local, setLocal] = useState<PreviewProcesses>();
+  const renderers = snapshot?.processes.filter((row) => row.category === "electron-renderer")
+    .map((row) => row.identity.pid).join(",");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Electron owns guest identities, request them only when the open dashboard sees renderer turnover
+  useEffect(() => {
+    const bridge = window.desktopBridge as { getPreviewProcessIds?: () => Promise<PreviewProcesses> } | undefined;
+    if (!renderers || !localId || localId !== environmentId || !bridge?.getPreviewProcessIds) return;
+    let active = true;
+    void bridge.getPreviewProcessIds().then(
+      (ids) => { if (active) setLocal(ids); },
+      () => { if (active) setLocal(undefined); },
+    );
+    return () => { active = false; };
+  }, [localId, environmentId, renderers]);
+  return localId && localId === environmentId ? local : undefined;
+}
+
+export function MemoryDashboard(props: {
+  environmentId: EnvironmentId | null;
+  pressure: HostPressure | undefined;
+  snapshot: ResourceTelemetrySnapshot | null;
+  pending: boolean;
+  expanded?: boolean;
+}) {
+  const gt = useGT();
+  const { pressure, snapshot } = props;
+  const memory = pressure?.memorySnapshot;
+  const local = usePreviewProcesses(props.environmentId, snapshot);
+  const totals = memoryWithPreviewGuests(snapshot?.memoryBreakdown, snapshot?.processes ?? [], local);
+  const percent = physicalMemoryPercent(memory);
+  const level = pressure?.memory;
+  const tint = level === "severe" ? "bg-destructive" : level === "elevated" ? "bg-warning" : "bg-primary";
+  const rows = [
+    ["main", gt`Desktop shell`],
+    ["renderer", gt`Renderers`],
+    ["server", gt`Server`],
+    ["agents", gt`Model CLIs`],
+    ["preview", gt`Preview pages`],
+  ] as const;
+  return (
+    <div className={cn("grid min-w-0 gap-4 text-xs", props.expanded && "md:grid-cols-2 md:gap-x-8")} data-memory-dashboard="">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="font-medium"><T>Physical memory</T></span>
+          {level && <span className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
+            <span className={cn("size-1.5 rounded-full", level === "none" ? "bg-success" : tint)} />
+            {level === "severe" ? gt`Severe pressure` : level === "elevated" ? gt`Elevated pressure` : gt`Normal`}
+          </span>}
+        </div>
+        {memory && percent !== null ? (
+          <>
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-1 tabular-nums">
+              <span><span className="text-lg font-medium tracking-tight">{formatBytes(memory.totalMemoryBytes - memory.availableMemoryBytes)}</span>
+                <span className="text-muted-foreground"> / {formatBytes(memory.totalMemoryBytes)}</span>
+              </span>
+              <span className="font-medium">{percent}%</span>
+            </div>
+            <div role="meter" aria-label={gt`Physical memory`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
+              className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-foreground/10">
+              <div className={cn("h-full rounded-full", tint)} style={{ width: `${percent}%` }} />
+            </div>
+            <div className="mt-2 flex flex-wrap justify-between gap-1 text-2xs text-muted-foreground tabular-nums">
+              <span>{gt`${{ available: formatBytes(memory.availableMemoryBytes) }} available`}</span>
+              {memory.commit && <span title={gt`Committed memory`}>
+                {gt`Commit ${{ percent: Math.round(memory.commit.usedBytes * 100 / memory.commit.limitBytes) }}%`}
+              </span>}
+            </div>
+          </>
+        ) : <p className="mt-2 text-muted-foreground"><T>Memory readings unavailable</T></p>}
+      </div>
+      <div className={cn("min-w-0", props.expanded && "md:row-span-2")}>
+        <div className="mb-2 flex items-center justify-between gap-2 font-medium tabular-nums">
+          <span><T>LumiCode resident memory</T></span>
+          <span>{totals && totals.totalBytes > 0 ? formatBytes(totals.totalBytes) : "—"}</span>
+        </div>
+        {totals && totals.totalBytes > 0 ? (
+          <dl className="grid gap-1.5">
+            {rows.map(([key, label]) => (
+              <div key={key} className="grid grid-cols-[minmax(0,1fr)_minmax(2rem,28%)_4.75rem] items-center gap-2">
+                <dt className="wrap-anywhere text-muted-foreground">{label}</dt>
+                <dd className="contents">
+                  <span aria-hidden className="h-1 overflow-hidden rounded-full bg-foreground/8">
+                    <span className="block h-full rounded-full bg-primary/70" style={{ width: `${totals[key] * 100 / totals.totalBytes}%` }} />
+                  </span>
+                  <span className="text-end tabular-nums">{formatBytes(totals[key])}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : <p className="text-2xs text-muted-foreground">
+          {props.pending ? gt`Reading processes…` : gt`Process readings unavailable`}
+        </p>}
+      </div>
+      <MemoryControls />
+    </div>
+  );
+}
+
+function MemoryControls() {
+  const gt = useGT();
+  const profile = useClientSettings((settings) => settings.memoryBudgetProfile);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const options: readonly [MemoryProfile, string][] = [
+    ["auto", gt`Auto`], ["saver", gt`16 GB saver`], ["fast", gt`Fast switching`],
+  ];
+  const change = async (value: MemoryProfile) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await updateClientSettings({ memoryBudgetProfile: value });
+    } catch {
+      setFeedback(gt`Could not save the memory profile. Try again.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const release = async () => {
+    setBusy(true);
+    try {
+      const { total, incomplete } = await releaseIdleMemory();
+      setFeedback(incomplete ? gt`Some items could not be released. Released ${{ count: total }}.`
+        : total === 0 ? gt`No idle items to release`
+        : gt`Idle items released · ${{ count: total }}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="min-w-0 border-t border-border/60 pt-3">
+      <div className="mb-2 font-medium"><T>Memory profile</T></div>
+      <div role="group" aria-label={gt`Memory profile`} className="flex flex-wrap items-stretch gap-1 rounded-lg bg-foreground/5 p-1">
+        {options.map(([value, label]) => (
+          <button key={value} type="button" disabled={busy} aria-pressed={profile === value}
+            onClick={() => void change(value)}
+            className="min-h-7 flex-auto cursor-pointer rounded-md px-1.5 py-1 text-2xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default aria-pressed:bg-popover aria-pressed:text-foreground aria-pressed:shadow-sm">
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 grid gap-1.5">
+        <Button size="sm-multiline" variant="outline" disabled={busy} onClick={() => void release()}>
+          <EraserIcon aria-hidden /><T>Release idle memory</T>
+        </Button>
+        <p role="status" className="text-center text-2xs leading-relaxed text-muted-foreground">
+          {feedback ?? gt`Running tasks and terminals stay open.`}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /** Overload covers both CPU and storage stalls, which share one title. */
 const titleGroup = (kind: HostPressureKind) => (kind === "io" ? "cpu" : kind);

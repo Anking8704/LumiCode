@@ -2,7 +2,10 @@ import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { use, useSyncExternalStore } from "react";
+import { useOwnerWindow } from "../lib/ownerWindow";
+import { subscribeOnFrame } from "../lib/documentActivity";
 import type {
   EnvironmentProject,
   EnvironmentThread,
@@ -333,11 +336,18 @@ export function useAssistantMessageText(
   ref: ScopedThreadRef | null,
   itemId: string | undefined,
 ): string | null {
-  return useAtomValue(
+  const registry = use(RegistryContext);
+  const view = useOwnerWindow();
+  const atom =
     ref === null || itemId === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
-      : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
-  );
+      : environmentThreadDetails.assistantMessageTextAtom(ref, itemId);
+  const subscribe = (notify: () => void) =>
+    atom === EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
+      ? () => {}
+      : subscribeOnFrame(view, (listener) => registry.subscribe(atom, listener), notify);
+  const read = () => registry.get(atom);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** Visible turn items without their streamed text; see ThreadStructure. */

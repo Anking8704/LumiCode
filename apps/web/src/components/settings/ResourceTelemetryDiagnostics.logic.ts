@@ -1,8 +1,40 @@
-import type { ResourceTelemetryProcess, ResourceTelemetrySourceStatus } from "@t3tools/contracts";
+import type { HostMemorySnapshot, ProcessMemoryBreakdown, ResourceTelemetryProcess, ResourceTelemetrySourceStatus } from "@t3tools/contracts";
 import { mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { formatFixed } from "../../lib/formatBytes";
+
+export function physicalMemoryPercent(memory: HostMemorySnapshot | undefined) {
+  if (!memory?.totalMemoryBytes) return null;
+  return Math.max(0, Math.min(100, Math.round(100 * (1 - memory.availableMemoryBytes / memory.totalMemoryBytes))));
+}
+
+export interface PreviewProcesses {
+  readonly mainPid: number;
+  readonly guests: readonly number[];
+}
+
+// Only Electron can identify a guest renderer reliably. Move, never copy,
+// its RSS, checking the local shell PID before joining an OS process table.
+export function memoryWithPreviewGuests(
+  totals: ProcessMemoryBreakdown | undefined,
+  processes: readonly Pick<ResourceTelemetryProcess, "identity" | "category" | "residentBytes" | "electronServiceName">[],
+  local: PreviewProcesses | undefined,
+): ProcessMemoryBreakdown | undefined {
+  if (!totals || !local?.guests.length || !processes.some(
+    (row) => row.category === "electron-main" && row.identity.pid === local.mainPid,
+  )) return totals;
+  const guests = new Set(local.guests);
+  let bytes = 0;
+  for (const row of processes) {
+    if (row.category === "electron-renderer" && guests.has(row.identity.pid) &&
+        !/\b(?:webview|preview|guest)\b/i.test(row.electronServiceName ?? "")) {
+      bytes += row.residentBytes;
+    }
+  }
+  const moved = Math.min(bytes, totals.renderer);
+  return { ...totals, renderer: totals.renderer - moved, preview: totals.preview + moved };
+}
 
 export function processIdentityKey(process: Pick<ResourceTelemetryProcess, "identity">): string {
   return `${process.identity.pid}:${process.identity.startTimeMs}`;

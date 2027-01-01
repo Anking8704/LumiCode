@@ -217,6 +217,22 @@ export interface SubagentDeckSummary {
 
 type SubagentDeckBucket = "attention" | "failed" | "active" | "completed" | "other";
 
+export function partitionCompletedSubagentRows(rows: readonly ThreadSubagentOverviewRow[]) {
+  const visible: ThreadSubagentOverviewRow[] = [];
+  const completed: ThreadSubagentOverviewRow[] = [];
+  // Never hide an approval, failed child or live workflow under a completed parent.
+  for (let start = 0; start < rows.length;) {
+    const root = rows[start]!;
+    let end = start + 1;
+    while (end < rows.length && rows[end]!.depth > root.depth) end++;
+    const subtree = rows.slice(start, end);
+    const settled = subtree.every((row) => !row.subtreeActive && subagentDeckBucket(row) === "completed");
+    for (const row of subtree) (settled ? completed : visible).push(row);
+    start = end;
+  }
+  return { visible, completed };
+}
+
 function subagentDeckEffectiveStatus(
   row: Pick<ThreadSubagentOverviewRow, "status" | "rawSubagent">,
 ): OrchestrationV2TurnItemStatus {

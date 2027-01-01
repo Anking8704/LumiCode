@@ -1,3 +1,4 @@
+import * as Dialog from "../../components/ui/Dialog";
 import { Button } from "../../components/ui/Button";
 import {
   AuthSettingsWriteScope,
@@ -48,7 +49,6 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       label: gt({ context: "verb, rejects the approval request" })`Decline`,
     },
   ];
-  const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
   const [explanationOpen, setExplanationOpen] = useState(false);
@@ -127,15 +127,13 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           </T>
         </Text>
       ) : null}
-      {warning ? (
-        <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
-      ) : null}
       <View className="gap-2">
         {options
           .filter((option) => option.scope !== "project" || canRememberApproval)
           .map((option) => (
-            <Button
-              key={option.decision}
+            <View key={option.decision} className="gap-1">
+              {option.warning ? <Text className="font-sans text-xs leading-normal text-warning-foreground">{option.warning}</Text> : null}
+              <Button
               label={option.scope === "project" ? m(PROJECT_APPROVAL_LABEL) : option.label}
               tone={
                 option.decision === "accept"
@@ -145,9 +143,14 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                     : "secondary"
               }
               disabled={disabled || !props.canOperateThread}
-              onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+              onPress={() => {
+                const respond=()=>void props.onRespond(props.approval.requestId,option.decision);
+                if(option.warning || option.scope==="project" || option.decision==="acceptForSession"){
+                  Dialog.alert(option.label,option.warning ?? gt`This permission will apply to later requests too.`,[{text:gt`Cancel`,style:"cancel"},{text:option.label,onPress:respond}]);
+                }else respond();
+              }}
               fullWidth
-            />
+            /></View>
           ))}
       </View>
       {!props.canOperateThread ? (

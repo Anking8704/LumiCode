@@ -225,7 +225,7 @@ export interface DetectedChinaProviderCommand {
   /** Absolute path (or command found via `which`) to execute with `shell: false`. */
   readonly command: string;
   readonly args: ReadonlyArray<string>;
-  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly env?: Readonly<Record<string, string>>;
   readonly source: "which" | "path" | "known-location";
 }
 

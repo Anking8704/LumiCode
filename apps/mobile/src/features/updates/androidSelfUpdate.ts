@@ -51,7 +51,7 @@ export function isNewerAndroidVersion(
 
 export interface AndroidUpdateNative {
   fetchManifest(url: string, redirect: "error" | "manual"): Promise<string>;
-  downloadApk(id: string, url: string, name: string, size: number): Promise<string>;
+  downloadApk(id: string, url: string, name: string, size: number, sha256: string): Promise<string>;
   addListener(
     event: "onUpdateProgress",
     listener: (event: { id: string; percent: number }) => void,
@@ -239,16 +239,16 @@ export function createAndroidSelfUpdater(environment: AndroidUpdateEnvironment) 
       });
       publish({ status: "downloading", error: null, percent: 0, usingMirror: false });
       try {
-        uri = await native.downloadApk(task.id, manifest.url, manifest.apkName, manifest.size);
+        uri = await native.downloadApk(task.id, manifest.url, manifest.apkName, manifest.size, manifest.sha256);
       } catch (error) {
         if (task.cancelled || !manifest.mirrorUrl) throw error;
         task.id = String(++sequence);
-        publish({ usingMirror: true, percent: 0 });
+        publish({ usingMirror: true });
         uri = await native.downloadApk(
           task.id,
           manifest.mirrorUrl,
           manifest.apkName,
-          manifest.size,
+          manifest.size, manifest.sha256,
         );
       }
       if (task.cancelled) return;

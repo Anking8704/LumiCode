@@ -10,6 +10,13 @@ import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { type TimelineWorkEntry, type TimelineRow } from "./timelineRowContext";
 import { type WorkEntryIconName } from "./TimelineToolActivityIcon";
+import { workEntryEndMs } from "./timelinePhaseSummary";
+
+export function workEntryDurationMs(entry: TimelineWorkEntry) {
+  const end = workEntryEndMs(entry);
+  const start = Date.parse(entry.createdAt);
+  return end !== null && end > start ? end - start : null;
+}
 
 export function toolGroupSummaryIconName(
   kind: Extract<TimelineRow, { kind: "work-toggle" }>["summaryKind"],

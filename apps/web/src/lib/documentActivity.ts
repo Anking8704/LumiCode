@@ -69,6 +69,58 @@ export function subscribeDocumentActivity(listener: () => void, view?: Window): 
   };
 }
 
+/** Release the underlying clock or rendering subscription when this window is inactive. */
+export function subscribeWhileActive(
+  view: Window,
+  subscribe: (notify: () => void) => () => void,
+  notify: () => void,
+) {
+  let stop: (() => void) | undefined;
+  const sync = (resume: boolean) => {
+    const { visible, focused } = getDocumentActivity(view);
+    if (visible && focused) {
+      if (stop) return;
+      stop = subscribe(notify);
+      if (resume) notify();
+    } else {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  const release = subscribeDocumentActivity(() => sync(true), view);
+  sync(false);
+  return () => {
+    release();
+    stop?.();
+    stop = undefined;
+  };
+}
+
+/** The store holds the latest value. Drop intermediate paints, never the data itself. */
+export function subscribeOnFrame(
+  view: Window,
+  subscribe: (notify: () => void) => () => void,
+  notify: () => void,
+) {
+  return subscribeWhileActive(
+    view,
+    (publish) => {
+      let frame: number | undefined;
+      const unsubscribe = subscribe(() => {
+        frame ??= view.requestAnimationFrame(() => {
+          frame = undefined;
+          publish();
+        });
+      });
+      return () => {
+        unsubscribe();
+        if (frame !== undefined) view.cancelAnimationFrame(frame);
+      };
+    },
+    notify,
+  );
+}
+
 /**
  * Fires on every window focus and every switch to a visible tab. Unlike
  * `subscribeDocumentActivity` it does not wait for the cached activity to flip:

@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
 
@@ -35,6 +37,7 @@ import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
   getLocalEnvironmentBootstraps,
+  installLocalEnvironmentEvents,
   installRelayTelemetryEnabled,
   pickFolder,
   probeRemoteEditors,
@@ -96,6 +99,94 @@ const bootstrapsLayer = (instances: ReadonlyArray<DesktopBackendManager.DesktopB
   Layer.merge(DesktopBackendPool.layerTest([...instances]), backendConfigurationLayer);
 
 describe("getLocalEnvironmentBootstraps", () => {
+  it.effect("invalidates on late WSL registration, readiness, restart and removal without broadcasting tokens", () =>
+    Effect.gen(function* () {
+      const channel = IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL;
+      const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
+      const ipcMain: DesktopIpc.DesktopIpcMain = {
+        removeHandler: (name) => void handlers.delete(name),
+        handle: (name, handler) => void handlers.set(name, handler),
+        removeAllListeners: () => undefined,
+        on: () => undefined,
+      };
+      const signals = yield* Queue.unbounded<readonly unknown[]>();
+      const subscriptions: PubSub.Subscription<void>[] = [];
+      const next = Queue.take(signals).pipe(Effect.map((args) =>
+        assert.deepEqual(args, [`${channel}:changed`])));
+      const pool = yield* DesktopBackendPool.makeRegistry(
+        {
+          id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
+          label: Effect.succeed("Windows"),
+          configResolve: Effect.die("unexpected primary resolve"),
+        },
+        (spec) => Effect.sync(() => {
+          let ready = false;
+          return {
+            ...defaultWslInstance,
+            id: spec.id,
+            label: spec.label,
+            currentConfig: spec.id === DesktopBackendManager.PRIMARY_INSTANCE_ID
+              ? Effect.succeedNone : defaultWslInstance.currentConfig,
+            snapshot: defaultWslInstance.snapshot.pipe(Effect.map((state) => ({ ...state, ready }))),
+            start: Effect.suspend(() => {
+              ready = true;
+              return spec.onReady?.(readyWslConfig.httpBaseUrl, 123) ?? Effect.void;
+            }),
+            stop: () => Effect.suspend(() => {
+              ready = false;
+              return spec.onShutdown?.() ?? Effect.void;
+            }),
+          };
+        }),
+      );
+      yield* Effect.gen(function* () {
+        yield* installLocalEnvironmentEvents();
+        const read = Effect.promise(async () => handlers.get(channel)!({ sender: { id: 1 } }, undefined));
+        assert.deepEqual(yield* read, []);
+        const wsl = yield* pool.register({
+          id: defaultWslInstance.id, label: defaultWslInstance.label,
+          configResolve: Effect.succeed(readyWslConfig),
+        });
+        yield* next;
+        // No intervening invoke is needed to arm either readiness transition.
+        yield* wsl.start;
+        yield* next;
+        assert.include(JSON.stringify(yield* read), "bootstrap-token");
+        yield* wsl.stop();
+        yield* next;
+        yield* wsl.start;
+        yield* next;
+        assert.include(JSON.stringify(yield* read), "bootstrap-token");
+        yield* pool.unregister(wsl.id);
+        yield* next;
+        assert.deepEqual(yield* read, []);
+        const audit = yield* pool.subscribeBootstrapChanges;
+        yield* wsl.start;
+        assert.strictEqual(yield* PubSub.remaining(audit), 0);
+        yield* (yield* pool.primary).start;
+        yield* next;
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(DesktopBackendPool.DesktopBackendPool, {
+          ...pool,
+          subscribeBootstrapChanges: pool.subscribeBootstrapChanges.pipe(
+            Effect.tap((subscription) => Effect.sync(() => subscriptions.push(subscription))),
+          ),
+        }),
+        Effect.provide(Layer.mergeAll(
+          DesktopIpc.layerTest(ipcMain),
+          backendConfigurationLayer,
+          Layer.mock(ElectronWindow.ElectronWindow)({
+            sendAll: (name, ...args) => Queue.offer(signals, [name, ...args]).pipe(Effect.asVoid),
+          }),
+        )),
+      );
+      assert.strictEqual(handlers.size, 0);
+      assert.strictEqual(subscriptions.length, 1);
+      assert.isTrue(Option.isNone(PubSub.remainingUnsafe(subscriptions[0]!)));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("hands out the current window's token to a backend launched with the secret", () =>
     Effect.gen(function* () {
       const result = yield* getLocalEnvironmentBootstraps.handler();
@@ -295,7 +386,8 @@ describe("installRelayTelemetryEnabled", () => {
           updates: Stream.empty,
         }),
         Effect.provide(
-          Layer.mergeAll(DesktopIpc.layerTest(ipcMain), DesktopManagedPolicy.layerTest(policy)),
+          Layer.mergeAll(DesktopIpc.layerTest(ipcMain), DesktopManagedPolicy.layerTest(policy),
+            bootstrapsLayer([defaultWslInstance]), Layer.mock(ElectronWindow.ElectronWindow)({ sendAll: () => Effect.void })),
         ),
       );
       const beforeDiscovery = ask();

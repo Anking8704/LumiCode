@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  memoryWithPreviewGuests,
+  physicalMemoryPercent,
   formatCpuPercent,
   formatCpuTime,
   formatDurationMicros,
@@ -15,6 +17,21 @@ vi.mock("../../i18n/runtime", async (importOriginal) => ({
 
 afterEach(() => {
   runtime.formattingLocale = "en";
+});
+
+describe("memory readings", () => {
+  it("moves guest RSS exactly once and rejects foreign PID tables", () => {
+    const summary = { main: 100, server: 30, agents: 40, renderer: 150, preview: 0, totalBytes: 320 };
+    const processes = [
+      { identity: { pid: 4, startTimeMs: 1 }, category: "electron-main", residentBytes: 100 },
+      { identity: { pid: 5, startTimeMs: 2 }, category: "electron-renderer", residentBytes: 65 },
+    ] as const;
+    expect(memoryWithPreviewGuests(summary, processes, { mainPid: 4, guests: [5, 5] }))
+      .toEqual({ ...summary, renderer: 85, preview: 65 });
+    expect(memoryWithPreviewGuests(summary, processes, { mainPid: 1, guests: [5] })).toBe(summary);
+    expect(physicalMemoryPercent({ availableMemoryBytes: 2, totalMemoryBytes: 16 })).toBe(88);
+    expect(physicalMemoryPercent(undefined)).toBeNull();
+  });
 });
 
 describe("formatCpuPercent", () => {

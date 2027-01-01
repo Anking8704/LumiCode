@@ -5,6 +5,7 @@ import type { NavigationState } from "@react-navigation/native";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import { dropBoxRouteAtom,voiceShortcutAtom } from "../sharing/dropBox";
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { environmentCatalog } from "../../connection/catalog";
@@ -151,7 +152,17 @@ export function recordAppShortcutNavigationState(state: NavigationState): void {
  * a cold-start shortcut arrives as the launch action, and pushing it over the
  * initial Home route makes back return home instead of exiting the app.
  */
-export function installAppShortcuts(navigate: (href: string) => void): () => void {
+export function installAppShortcuts(open: (href: string) => void): () => void {
+  function navigate(href:string){
+    if(href==="/approvals" || href==="/drop-screenshot"){
+      appAtomRegistry.set(dropBoxRouteAtom,{mode:href==="/approvals"?"approvals":"screenshot"});return;
+    }
+    if(href==="/voice-task"){
+      appAtomRegistry.set(voiceShortcutAtom,true);
+      open("/new");return;
+    }
+    open(href);
+  }
   let disposed = false;
   let initialNavigationSuperseded = false;
   const initialHref = QuickActions.initial ? shortcutHref(QuickActions.initial) : null;

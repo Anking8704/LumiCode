@@ -52,6 +52,7 @@ import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as AgentSessionImporter from "./AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
+import { sessionDigest } from "./ExternalAgentTranscriptParsers.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -389,6 +390,16 @@ const makeImporter = Effect.fn(function* (
             AgentSessionScanner.AgentSessionScanner.of({
               scan: Effect.die("unused in AgentSessionImporter tests"),
               recentThreads: () => Stream.fromIterable(candidates),
+              browse: () => Effect.die("unused"),
+              inspectPath: () => Effect.die("unused"),
+              preview: () => Effect.die("unused"),
+              selectedThread: (id) => {
+                const found = candidates.find(item => item._tag === "Importable" && item.source.providerSessionId === id);
+                return Effect.succeed(found?._tag === "Importable" ? {
+                  ...found,
+                  selection: { id, native: found.source.providerInstanceId !== "customFile", cwd: "/workspace/project" },
+                } : null);
+              },
             }),
           ),
           Layer.succeed(
@@ -403,6 +414,7 @@ const makeImporter = Effect.fn(function* (
   return {
     run: importer.importRecentAgentThreads({ projectId }),
     importNativeHistory: importer.importNativeHistory,
+    importSelected: importer.importSelected,
     published,
   };
 });
@@ -630,6 +642,39 @@ it.effect("re-import brings a continued transcript into an import thread with no
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("repairs only a matching capped import and resolves the old notice once", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "capped");
+    const threadId = importId(source);
+    const full = Array.from({ length: 205 }, (_, index) => ({
+      role: index % 2 === 0 ? "user" as const : "assistant" as const,
+      text: "message " + index,
+      createdAt: timestamp,
+    }));
+    source.thread.messages = [full[0]!, ...full.slice(-199)];
+    source.thread.omittedMessageCount = 5;
+    const importer = yield* makeImporter([source]);
+    yield* importer.run;
+    const input = { projectId, ids: [source.source.providerSessionId] };
+    source.thread.omittedMessageCount = 0;
+    source.thread.messages = [...full, { role: "user", text: "later", createdAt: timestamp }];
+    for (const index of [0, 6, 204]) {
+      source.thread.messages[index] = { ...full[index]!, text: "replaced" };
+      expect(yield* importer.importSelected(input)).toMatchObject({ updatedCount: 0, skippedCount: 1 });
+      source.thread.messages[index] = full[index]!;
+    }
+    expect((yield* projections.getThreadRecords(threadId, ["messages"])).messages).toHaveLength(200);
+    expect(yield* importer.importSelected(input)).toMatchObject({ threadIds: [threadId], updatedCount: 1 });
+    const records = yield* projections.getThreadRecords(threadId, ["messages", "turnItems"]);
+    expect(records.messages.map((message) => message.text)).toEqual(source.thread.messages.map((m) => m.text));
+    expect(records.turnItems.filter((item) => item.type === "system_notice")).toMatchObject([
+      { message: AgentSessionScanner.RESTORED_HISTORY_NOTICE },
+    ]);
+    expect(yield* importer.importSelected(input)).toMatchObject({ updatedCount: 0, skippedCount: 0 });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("re-import brings back a deleted import thread with its continued transcript", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -722,6 +767,9 @@ it.effect("re-import leaves an import thread that has runs at its stored message
     );
 
     expect(yield* (yield* makeImporter([continued])).run).toMatchObject({ skippedCount: 1 });
+    expect(yield* (yield* makeImporter([continued])).importSelected({
+      projectId, ids: [continued.source.providerSessionId],
+    })).toMatchObject({ skippedCount: 1, updatedCount: 0 });
     expect(
       (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
         (message) => message.text,
@@ -1078,4 +1126,108 @@ it.effect("imports under a policy ceiling in the project's default, kept under t
       "auto-accept-edits",
     );
   }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("selects only requested sessions, reopens retries and appends without rewriting imported history", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const imported = candidate({instanceId:ProviderInstanceId.make("cursor"), model:"foreign-model"},"cursor-session","cursor");
+    const other = candidate(CODEX_MODEL_SELECTION,"not-selected");
+    const importer = yield* makeImporter([other,imported]);
+    const threadId=importId(imported);
+    const input={projectId,ids:["cursor-session","cursor-session","missing"]};
+    expect(yield* importer.importSelected(input)).toEqual({importedCount:1,updatedCount:0,skippedCount:1,skippedIds:["missing"],threadIds:[threadId]});
+    expect(yield* Effect.option(projections.getThread(importId(other)))).toEqual(Option.none());
+    const records=yield* projections.getThreadRecords(threadId,["messages","providerThreads"]);
+    expect(records.thread).toMatchObject({historyOrigin:"v1_import",activeProviderThreadId:null,providerInstanceId:"codex"});
+    expect(records.providerThreads).toHaveLength(0);
+    expect(records.messages.map(m=>m.text)).toEqual(["Fix it","Fixed"]);
+    expect(Option.getOrThrow(yield* runtimes.getByThreadId({threadId})).resumeCursor).toBeNull();
+    expect(yield* importer.importSelected(input)).toMatchObject({threadIds:[threadId],importedCount:0,updatedCount:0});
+    imported.thread.messages.push({role:"user",text:"continue",createdAt:timestamp});
+    expect(yield* importer.importSelected(input)).toMatchObject({threadIds:[threadId],updatedCount:1});
+    imported.thread.messages[0]!.text="rewrite";
+    expect(yield* importer.importSelected(input)).toMatchObject({threadIds:[],skippedCount:2});
+    expect((yield* projections.getThreadRecords(threadId,["messages"])).messages.map(m=>m.text)).toEqual(["Fix it","Fixed","continue"]);
+  }).pipe(Effect.scoped,Effect.provide(persistence)),
+);
+
+it.effect("reuses the same file in either import order without granting manual imports native access", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const custom = { instanceId: ProviderInstanceId.make("customFile"), model: "portable" };
+    for (const manualFirst of [true, false]) {
+      const id = manualFirst ? "manual-first" : "automatic-first";
+      const native = candidate(CODEX_MODEL_SELECTION, id);
+      const manual = candidate(custom, id);
+      native.source.filePath = "C:/Users/Test/" + id + ".jsonl";
+      manual.source.filePath = "c:\\users\\test\\" + id + ".jsonl";
+      const input = { projectId, ids: [id] };
+      const first = yield* makeImporter([manualFirst ? manual : native]);
+      const second = yield* makeImporter([manualFirst ? native : manual]);
+      const result = yield* first.importSelected(input);
+      const threadId = result.threadIds[0]!;
+      expect(result.importedCount).toBe(1);
+      if (manualFirst) expect(yield* second.run).toEqual({ importedCount: 0, skippedCount: 0 });
+      expect(yield* second.importSelected(input)).toMatchObject({
+        threadIds: [threadId], importedCount: 0, updatedCount: 0, skippedCount: 0,
+      });
+      const records = yield* projections.getThreadRecords(threadId, ["providerThreads"]);
+      expect(records.providerThreads).toHaveLength(manualFirst ? 0 : 1);
+      const runtime = Option.getOrThrow(yield* runtimes.getByThreadId({ threadId }));
+      expect(runtime.resumeCursor).toEqual(manualFirst ? null : { threadId: id });
+      manual.source.filePath = "/another/export.jsonl";
+      const separate = yield* (yield* makeImporter([manual])).importSelected(input);
+      expect(separate.importedCount).toBe(1);
+      expect(separate.threadIds).not.toContain(threadId);
+    }
+    const filePath = "/home/user/brain/native-id/.system_generated/logs/transcript.jsonl";
+    const legacyId = sessionDigest(filePath);
+    const legacy = candidate(custom, legacyId, "antigravity");
+    legacy.source.filePath = filePath;
+    const saved = yield* (yield* makeImporter([legacy])).importSelected({ projectId, ids: [legacyId] });
+    const discovered = candidate({
+      instanceId: ProviderInstanceId.make("antigravity"), model: "gemini",
+    }, "native-id", "antigravity");
+    discovered.source.filePath = filePath;
+    expect(yield* (yield* makeImporter([discovered])).importSelected({ projectId, ids: ["native-id"] }))
+      .toMatchObject({ importedCount: 0, skippedCount: 0, threadIds: saved.threadIds });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("binds enabled native profiles, preserves context and leaves disabled or invalid sessions portable", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const gravity = ProviderInstanceId.make("gravity");
+    const buddy = ProviderInstanceId.make("buddy");
+    const native = [
+      candidate({instanceId:gravity,model:"gemini"},"020e7f00-dce6-406b-8ec6-ed90498945d6","antigravity"),
+      candidate({instanceId:buddy,model:"auto"},"020e7f00-dce6-406b-8ec6-ed90498945d7","codebuddy"),
+      candidate(CODEX_MODEL_SELECTION,"codex-session"),
+    ];
+    const portable=[candidate(CLAUDE_MODEL_SELECTION,"bad-id","claudeAgent"),candidate(PI_MODEL_SELECTION,"pi-off","pi")];
+    const all=[...native,...portable];
+    const importer=yield* makeImporter(all,Effect.void,undefined,undefined,ServerSettings.layerTest({providerInstances:{
+      [gravity]:{driver:ProviderDriverKind.make("antigravity"),enabled:true},
+      [buddy]:{driver:ProviderDriverKind.make("acpRegistry"),enabled:true,config:{agentId:"codebuddy"}},
+      [PI_MODEL_SELECTION.instanceId]:{driver:ProviderDriverKind.make("pi"),enabled:false},
+    }}));
+    const result=yield* importer.importSelected({projectId,ids:all.map(c=>c.source.providerSessionId),workspace:"original"});
+    expect(result.importedCount).toBe(all.length);
+    for (const item of all) {
+      const threadId=importId(item);
+      const records=yield* projections.getThreadRecords(threadId,["providerThreads","messages"]);
+      expect(records.thread.historyOrigin).toBe("v1_import");
+      expect(records.messages).toHaveLength(2);
+      if (portable.includes(item)) {
+        expect(records.thread.activeProviderThreadId).toBeNull();
+      } else {
+        expect(records.providerThreads[0]?.nativeThreadRef?.nativeId).toBe(item.source.providerSessionId);
+        expect(Option.getOrThrow(yield* runtimes.getByThreadId({threadId})).resumeCursor).toEqual({threadId:item.source.providerSessionId});
+      }
+    }
+  }).pipe(Effect.scoped,Effect.provide(persistence)),
 );

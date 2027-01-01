@@ -641,6 +641,10 @@ effectIt.effect(
           return yield* waitForVersion(firstRegistry, 1);
         }),
       );
+      expect(harness.atoms.releaseIdleBuffers()).toBe(0);
+      harness.atoms.setCacheBudget({ maxBuffers: 0, maxBytes: 0 });
+      expect(harness.atoms.releaseIdleBuffers()).toBe(0);
+      harness.atoms.setCacheBudget({ maxBuffers: 4, maxBytes: 1024 });
       const afterOutput = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Queue.offer(harness.events, {

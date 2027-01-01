@@ -7,7 +7,7 @@ import * as Ref from "effect/Ref";
 
 import * as ServerConfig from "../config.ts";
 import { metricAttributes } from "../observability/Metrics.ts";
-import { providerProcessGroup } from "./Model.ts";
+import { agentGroup, isPreviewRenderer } from "./ResourceAttribution.ts";
 import * as ResourceTelemetry from "./ResourceTelemetry.ts";
 
 const SAMPLE_INTERVAL = "1 minute";
@@ -29,9 +29,9 @@ const OTHER_GROUPS: ReadonlyArray<readonly [RegExp, string]> = [
   [/chrom/, "browser"],
   [/^(?:ba|z|fi|da|c)?sh(?:\.exe)?$|^pwsh|^powershell|^cmd\.exe$/, "terminal"],
 ];
-const childGroup = (name: string, command: string) =>
-  providerProcessGroup(name, command) ??
-  OTHER_GROUPS.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ??
+const childGroup = (process: ResourceTelemetryProcess) =>
+  agentGroup(process) ??
+  OTHER_GROUPS.find(([pattern]) => pattern.test(process.name.toLowerCase()))?.[1] ??
   "other";
 
 export interface ProcessGroupTotals {
@@ -49,11 +49,12 @@ function groupProcesses(
   const groupOf = (process: ResourceTelemetryProcess): string => {
     if (process.category === "server") return "server";
     if (process.category === "resource-monitor") return "resource-monitor";
+    if (isPreviewRenderer(process)) return "preview";
     if (process.category.startsWith("electron-")) return "electron";
     let current = process;
     // Bounded by the table size, in case a reused PID makes the parent chain loop.
     for (let step = 0; step < processes.length; step++) {
-      if (current.ppid === serverPid) return childGroup(current.name, current.command);
+      if (current.ppid === serverPid) return childGroup(current);
       const parent = byPid.get(current.ppid);
       if (parent === undefined) break;
       current = parent;

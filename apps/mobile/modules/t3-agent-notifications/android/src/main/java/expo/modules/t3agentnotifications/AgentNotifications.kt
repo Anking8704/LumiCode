@@ -45,6 +45,7 @@ class AgentActivityExpiryReceiver : BroadcastReceiver() {
 object AgentNotifications {
   private const val STORE = "t3-agent-notifications"
   private const val ACTIVITY_CHANNEL = "agent-activity"
+  private const val COMPLETE_CHANNEL = "agent-completed"
   private const val ALERT_CHANNEL = "agent-alerts"
   private const val ACTIVITY_TAG = "t3-agent-activity"
   private const val ALERT_TAG = "t3-agent-alert"
@@ -117,6 +118,37 @@ object AgentNotifications {
     ).getLong("expiresAt", 0)
     // An already-dispatched alarm must not remove a newer run's card.
     if (expiresAt > 0 && expiresAt <= now) cancelActivity(context)
+  }
+
+  fun companionCard(context: Context, data: Map<String, String>, stop: PendingIntent): Notification {
+    channels(context)
+    val title = data["title"].orEmpty()
+    val body = data["body"].orEmpty()
+    return base(context, ACTIVITY_CHANNEL)
+      .setContentTitle(title).setContentText(body)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+      .setContentIntent(contentIntent(context, data["scheme"] ?: "lumicode", null, 73002))
+      .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+      .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+      .addAction(0, data["stop"], stop).build()
+  }
+
+  @Synchronized
+  fun postLocalAlert(context: Context, scheme: String, data: Map<String, String>) {
+    if (!CompanionService.running || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+    val key = data["alert_group"] ?: return
+    if (data["dismiss"] == "true") {
+      manager(context).cancel("$ALERT_THREAD_TAG$key", 0)
+      return
+    }
+    channels(context)
+    if (data["refresh"] == "true") {
+      if (manager(context).activeNotifications.any { it.tag == "$ALERT_THREAD_TAG$key" }) {
+        postAlert(context, scheme, data, key)
+      }
+      return
+    }
+    showAlert(context, context.getSharedPreferences("$STORE-local", Context.MODE_PRIVATE), scheme, data)
   }
 
   @Synchronized
@@ -194,14 +226,19 @@ object AgentNotifications {
     val tag = threadGroup?.let { "$ALERT_THREAD_TAG$it" } ?: ALERT_TAG
     val id = if (threadGroup != null) 0 else alertId.hashCode()
     val group = threadGroup ?: ALERT_TAG
-    val notification = base(context, ALERT_CHANNEL)
+    val channel = if (data["kind"] == "completed") COMPLETE_CHANNEL else ALERT_CHANNEL
+    val open = contentIntent(context, scheme, data["alert_path"], (threadGroup ?: alertId).hashCode(), data["request"])
+    val notification = base(context, channel)
+      .apply {
+        if (channel == COMPLETE_CHANNEL) setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        data["action"]?.let { if (open != null) addAction(0, it, open) }
+      }
       .setContentTitle(title).setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setAutoCancel(true)
       .setGroup(group)
-      .setContentIntent(
-        contentIntent(context, scheme, data["alert_path"], (threadGroup ?: alertId).hashCode()),
-      )
+      .setOnlyAlertOnce(data["refresh"] == "true")
+      .setContentIntent(open)
       .build()
     manager(context).notify(tag, id, notification)
     postGroupSummary(context, scheme, group, data)
@@ -393,6 +430,7 @@ object AgentNotifications {
     if (Build.VERSION.SDK_INT >= 26) {
       manager(context).createNotificationChannels(
         listOf(
+          NotificationChannel(COMPLETE_CHANNEL, "Completed tasks", NotificationManager.IMPORTANCE_DEFAULT),
           NotificationChannel(ALERT_CHANNEL, "Agent alerts", NotificationManager.IMPORTANCE_HIGH),
           NotificationChannel(
             ACTIVITY_CHANNEL,
@@ -424,13 +462,15 @@ object AgentNotifications {
     context: Context,
     scheme: String,
     path: String?,
-    id: Int
+    id: Int, request: String? = null
   ): PendingIntent? {
     val threadPath = path?.takeIf { it.startsWith("/threads/") }
     val route = threadPath?.takeUnless { it.contains('?') || it.contains('#') } ?: "/"
     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
       ?: return null
-    intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse("$scheme:/$route"))
+    val uri = Uri.parse("$scheme:/$route").buildUpon()
+    if (request != null) uri.appendQueryParameter("request", request)
+    intent.setAction(Intent.ACTION_VIEW).setData(uri.build())
       .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     return PendingIntent.getActivity(
       context,

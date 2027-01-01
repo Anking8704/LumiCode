@@ -243,7 +243,7 @@ export function makeFetchRangeFetcher(
       });
       if (!shouldRead || !reader) return;
       while (true) {
-        let readResult: ReadableStreamReadResult<Uint8Array>;
+        let readResult: Awaited<ReturnType<typeof reader.read>>;
         try {
           readResult = await reader.read();
         } catch (error) {

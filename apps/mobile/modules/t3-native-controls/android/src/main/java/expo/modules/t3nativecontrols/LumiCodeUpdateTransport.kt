@@ -57,7 +57,8 @@ internal class LumiCodeUpdateRequest(
     url: String,
     apkName: String?,
     redirects: Boolean,
-    read: (InputStream, Long) -> T
+    offset: Long = 0, size: Long = 0,
+    read: (InputStream, Long, Long) -> T
   ): T {
     var target = URI(url)
     for (hop in 0..5) {
@@ -71,6 +72,7 @@ internal class LumiCodeUpdateRequest(
         connection.readTimeout = if (apkName == null) 12_000 else 30_000
         connection.useCaches = false
         connection.setRequestProperty("Accept-Encoding", "identity")
+        if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
         val status = connection.responseCode
         if (status in listOf(301, 302, 303, 307, 308)) {
           require(redirects && hop < 5)
@@ -79,8 +81,15 @@ internal class LumiCodeUpdateRequest(
           require(trustedRedirect(target, apkName))
           continue
         }
-        check(status == 200)
-        return connection.inputStream.use { input -> read(input, connection.contentLengthLong) }
+        val start = when (status) {
+          200 -> 0L
+          206 -> {
+            require(offset > 0 && connection.getHeaderField("Content-Range") == "bytes $offset-" + (size - 1) + "/$size")
+            offset
+          }
+          else -> error("Unexpected update status $status")
+        }
+        return connection.inputStream.use { input -> read(input, connection.contentLengthLong, start) }
       } finally {
         active = null
         connection.disconnect()
@@ -91,7 +100,7 @@ internal class LumiCodeUpdateRequest(
 
   fun manifest(url: String, redirects: String): String {
     require(trustedManifest(url, redirects))
-    return request(url, null, redirects == "manual") { input, length ->
+    return request(url, null, redirects == "manual") { input, length, _ ->
       require(length <= MAX_MANIFEST_BYTES)
       val bytes = ByteArrayOutputStream()
       val buffer = ByteArray(4096)
@@ -105,11 +114,18 @@ internal class LumiCodeUpdateRequest(
     }
   }
 
-  fun download(cache: File, url: String, name: String, size: Long, progress: (Int) -> Unit): File {
+  fun download(cache: File, url: String, name: String, expected: ApkDigest, progress: (Int) -> Unit): File {
     require(trustedApkUrl(url, name))
-    return request(url, name, true) { input, length ->
-      require(length == -1L || length == size)
-      LumiCodeUpdateFiles.save(cache, name, input, size, ::checkActive, progress)
+    checkActive()
+    val part = LumiCodeUpdateFiles.partial(cache, name, expected)
+    val offset = part.length()
+    if (offset > 0) progress((offset * 100 / expected.size).toInt())
+    if (offset == expected.size) {
+      return LumiCodeUpdateFiles.save(part, name, ByteArray(0).inputStream(), expected, offset, ::checkActive, progress)
+    }
+    return request(url, name, true, offset, expected.size) { input, length, start ->
+      require(length == -1L || length == expected.size - start)
+      LumiCodeUpdateFiles.save(part, name, input, expected, start, ::checkActive, progress)
     }
   }
 }

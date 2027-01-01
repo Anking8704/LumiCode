@@ -845,7 +845,15 @@ export function useComposerCommandMenu({
         ? pullRequestProjectId === null || pullRequestRepository === null
           ? gt`Pull requests are unavailable for this project.`
           : pullRequestSearch.error
-        : null,
+        : trigger?.kind!=="path" ? null
+        : pathSearch.offline || !environmentId ? gt`Computer unavailable`
+        : pathSearch.denied ? gt`No permission to read files`
+        : pathSearch.error ?? null,
+    pathNotice: trigger?.kind!=="path" ? null
+      : pathSearch.isPending ? gt`Indexing or searching files…`
+      : pathSearch.truncated ? gt`More matches available. Narrow your search.`
+      : null,
+    retrySearch: trigger?.kind==="path" ? pathSearch.refresh : undefined,
     onSelect,
   };
 }

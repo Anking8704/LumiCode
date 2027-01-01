@@ -289,14 +289,20 @@ function PairingForm({
         : Haptics.NotificationFeedbackType.Error,
     );
     if (outcome.ok) {
-      if (outcome.environmentId && !routeFor) selectComputer(outcome.environmentId);
-      // Replacing with Home would nest it inside any sheet below; return to the opener.
-      if (!navigation.canGoBack()) {
-        navigation.dispatch(StackActions.replace("Home"));
-      } else {
-        // Added from the Settings list, the new environment shows on Environments.
-        leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
-      }
+      const id = outcome.environmentId;
+      const finish = () => {
+        if (!navigation.canGoBack()) navigation.dispatch(StackActions.replace("Home"));
+        else leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
+      };
+      if (id && !routeFor) {
+        selectComputer(id);
+        Dialog.alert(gt`Computer paired`, gt`Keep the current connection or add a Tailscale address for access away from home.`, [
+          { text: gt`Home only (LAN)`, onPress:finish },
+          { text: gt`Add a backup route`, onPress:()=>{
+            navigation.dispatch(StackActions.replace("ConnectionsNew", {mode:"direct",routeFor:id}));
+          }},
+        ], {cancelable:false});
+      } else finish();
     }
   };
 

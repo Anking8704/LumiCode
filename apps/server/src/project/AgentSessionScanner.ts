@@ -12,6 +12,13 @@ import {
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
   trimAsciiWhitespace,
+  type AgentSessionBrowseInput,
+  type AgentSessionBrowseResult,
+  type AgentSessionInspectPathInput,
+  type AgentSessionPreviewInput,
+  type AgentSessionPreviewResult,
+  type AgentSessionSummary,
+  type ThreadId,
   type AgentSessionProjectCandidate,
   type AgentSessionProjectGit,
   type AgentSessionScanResult,
@@ -30,6 +37,7 @@ import * as Path from "effect/Path";
 import * as Pull from "effect/Pull";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
@@ -54,6 +62,11 @@ import {
   createTranscriptJsonSelector,
   TranscriptJsonLimitError,
 } from "./AgentSessionJson.ts";
+
+import {
+  discoverExternalFiles, externalFallbackSessionId, literalPath, localAbsolutePath, readExternalFile, sessionDigest,
+  type ExternalFile, type ExternalTranscript, type NativeParser,
+} from "./ExternalAgentTranscriptParsers.ts";
 
 const TRANSCRIPT_PREFIX_BYTES = 32 * 1024;
 
@@ -90,6 +103,8 @@ const RECENT_THREAD_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 // Screenshot-heavy transcripts can reach GiB; select fields while streaming to avoid allocating payloads.
 const MAX_IMPORTED_TRANSCRIPT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORTED_MESSAGES = 200;
+export const HISTORY_NOTICE_PREFIX = "agent-session-import:v2:history-truncated:";
+export const RESTORED_HISTORY_NOTICE = "The full session history has been imported.";
 const MAX_IMPORT_HISTORY_BYTES = 32 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 4 * 1024 * 1024 * 1024;
 const MAX_IMPORT_TRANSCRIPTS = 100;
@@ -220,6 +235,7 @@ interface AgentSessionTranscriptMetadata {
   readonly source: AgentSessionSource;
   readonly providerInstanceId: ProviderInstanceId;
   readonly fallbackSessionId: string;
+  readonly historyLimit?: number;
   readonly lastActiveAtMs: number;
 }
 
@@ -245,6 +261,7 @@ export type AgentSessionRecentThread =
   | {
       readonly _tag: "Importable";
       readonly thread: AgentSessionThread;
+      readonly selection?: { readonly id: string; readonly cwd: string | null; readonly native: boolean };
       readonly source: AgentSessionImportSource;
       /** The root's linked worktree the session ran in, or null when it ran in the root. */
       readonly worktree: { readonly path: string; readonly branch: string | null } | null;
@@ -257,6 +274,10 @@ export class AgentSessionScanner extends Context.Service<
   AgentSessionScanner,
   {
     readonly scan: Effect.Effect<AgentSessionScanResult, AgentSessionScanError>;
+    readonly browse: (input: AgentSessionBrowseInput) => Effect.Effect<AgentSessionBrowseResult, AgentSessionScanError>;
+    readonly inspectPath: (input: AgentSessionInspectPathInput) => Effect.Effect<AgentSessionBrowseResult, AgentSessionScanError>;
+    readonly preview: (input: AgentSessionPreviewInput) => Effect.Effect<AgentSessionPreviewResult, AgentSessionScanError>;
+    readonly selectedThread: (id: string) => Effect.Effect<Extract<AgentSessionRecentThread, {_tag:"Importable"}> | null, AgentSessionScanError>;
     readonly recentThreads: (
       workspaceRoot: string,
       completedSources?: ReadonlyArray<AgentSessionImportSource>,
@@ -746,7 +767,7 @@ function parseAgentSessionRecords(
     hasAssistantMessage ||= message.role === "assistant";
     conversationMessageCount += 1;
     messages.push(message);
-    if (messages.length > MAX_IMPORTED_MESSAGES) messages.shift();
+    if (messages.length > (input.historyLimit ?? MAX_IMPORTED_MESSAGES)) messages.shift();
   };
 
   const hasMatchingCodexEventInTurn = (text: string) => {
@@ -881,7 +902,7 @@ function parseAgentSessionRecords(
   const { codexResponseUser: _codexResponseUser, ...visibleFirstUserMessage } = firstUserMessage;
   const retainedMessages = firstUserMessageRetained
     ? visibleMessages
-    : [visibleFirstUserMessage, ...visibleMessages.slice(-(MAX_IMPORTED_MESSAGES - 1))];
+    : [visibleFirstUserMessage, ...visibleMessages.slice(-((input.historyLimit ?? MAX_IMPORTED_MESSAGES) - 1))];
 
   return {
     source: input.source,
@@ -931,7 +952,7 @@ function shouldRetainDecodedRecord(
 
 // The import shows only the first user message and the latest messages, so a
 // long Claude session holds just those and counts the rest as dropped.
-function createClaudeHistoryWindow() {
+function createClaudeHistoryWindow(limit = MAX_IMPORTED_MESSAGES) {
   const recent: Array<{ readonly record: DecodedTranscriptRecord; readonly bytes: number }> = [];
   let firstUser: DecodedTranscriptRecord | undefined;
   let droppedMessageCount = 0;
@@ -940,7 +961,7 @@ function createClaudeHistoryWindow() {
     push: (record: DecodedTranscriptRecord, bytes: number): number => {
       if (firstUser === undefined && claudeRole(record) === "user") firstUser = record;
       recent.push({ record, bytes });
-      if (recent.length <= MAX_IMPORTED_MESSAGES) return 0;
+      if (recent.length <= limit) return 0;
       const evicted = recent.shift();
       if (evicted === undefined || evicted.record === firstUser) return 0;
       droppedMessageCount += 1;
@@ -1024,6 +1045,54 @@ type TranscriptIdentity = Pick<
 
 const fileIdKey = (inode: TranscriptIdentity["inode"]) => (inode === null ? null : String(inode));
 
+export function transcriptFileKey(source: AgentSessionImportSource) {
+  // Older manual imports used the raw path digest when a native header omitted its ID.
+  const id = source.providerSessionId;
+  const legacyPathId = id.length === 64 && id === sessionDigest(source.filePath);
+  return JSON.stringify([
+    source.provider,
+    legacyPathId ? externalFallbackSessionId(source.provider, source.filePath) : id,
+    normalizeProjectPathForComparison(source.filePath),
+  ]);
+}
+
+function sessionKey(source: AgentSessionImportSource) {
+  return source.providerInstanceId === "customFile"
+    ? transcriptFileKey(source)
+    : JSON.stringify([source.provider, source.providerInstanceId, source.providerSessionId]);
+}
+
+// A file selected by hand has no trusted instance. Match it only to the same file and
+// detected session, even if another profile has a session with the same native ID.
+export function makeImportedTranscriptIndex(
+  rows: ReadonlyArray<{ readonly threadId: ThreadId; readonly runtimePayload: unknown }>,
+) {
+  type Entry = { readonly threadId: ThreadId; readonly source: AgentSessionImportSource };
+  const byFile = new Map<string, Entry>();
+  const byInstance = new Map<string, Entry>();
+  const add = (threadId: ThreadId, source: AgentSessionImportSource) => {
+    const key = transcriptFileKey(source);
+    const previous = byFile.get(key);
+    if (!previous || previous.threadId === threadId || source.providerInstanceId !== "customFile") {
+      byFile.set(key, { threadId, source });
+    }
+    if (source.providerInstanceId !== "customFile") {
+      byInstance.set(sessionKey(source), { threadId, source });
+    }
+  };
+  for (const row of rows) {
+    const payload = Option.getOrUndefined(decodeImportedTranscriptPayload(row.runtimePayload));
+    for (const source of payload?.importedTranscripts ?? []) add(row.threadId, source);
+  }
+  const find = (source: AgentSessionImportSource) => {
+    const file = byFile.get(transcriptFileKey(source));
+    if (source.providerInstanceId === "customFile" || file?.source.providerInstanceId === "customFile" ||
+        file?.source.providerInstanceId === source.providerInstanceId) return file;
+    return byInstance.get(sessionKey(source));
+  };
+  return { add, find };
+}
+
 function sameTranscriptIdentity(left: TranscriptIdentity, right: TranscriptIdentity): boolean {
   // Unsafe legacy numbers may already have lost file ID precision.
   if (
@@ -1033,7 +1102,7 @@ function sameTranscriptIdentity(left: TranscriptIdentity, right: TranscriptIdent
     return false;
   }
   return (
-    left.filePath === right.filePath &&
+    normalizeProjectPathForComparison(left.filePath) === normalizeProjectPathForComparison(right.filePath) &&
     left.size === right.size &&
     left.mtimeMs === right.mtimeMs &&
     left.device === right.device &&
@@ -1053,6 +1122,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+  const sql = yield* SqlClient.SqlClient;
   const configuredT3Dirs = {
     baseDir: path.resolve(serverConfig.baseDir),
     worktreesDir: path.resolve(serverConfig.worktreesDir),
@@ -1491,6 +1561,7 @@ export const make = Effect.gen(function* () {
     source: AgentSessionSource,
     decompressionBudget: { bytesRemaining: number },
     prefix?: { readonly endByteOffset: number; readonly historyBytes: number },
+    fullHistory = false,
   ) {
     const compressed = isCompressedTranscript(filePath);
     const readToEnd = compressed && prefix === undefined;
@@ -1512,7 +1583,7 @@ export const make = Effect.gen(function* () {
             }
             const readChunk = yield* transcriptChunkReader(file, filePath);
             const records: Array<DecodedTranscriptRecord> = [];
-            const claudeHistory = createClaudeHistoryWindow();
+            const claudeHistory = createClaudeHistoryWindow(fullHistory ? MAX_IMPORT_RECORDS : MAX_IMPORTED_MESSAGES);
             let cwd = Option.none<string>();
             let claudeFields = emptyClaudeFields;
             let historyBytes = prefix?.historyBytes ?? 0;
@@ -1526,13 +1597,15 @@ export const make = Effect.gen(function* () {
                 });
               }
             };
-            let reader = createTranscriptJsonReader(reserve, selectTranscriptPath);
+            const select = fullHistory && source === "codex" ? (keys: ReadonlyArray<string | number | null>) => selectTranscriptPath(keys) || selectCwdPath(keys) : selectTranscriptPath;
+            let reader = createTranscriptJsonReader(reserve, select);
             let decoder = new TextDecoder();
             let recordStarted = false;
 
             const finishRecord = () => {
               reader.write(decoder.decode());
               const value = reader.finish();
+              if (fullHistory && extractCwd(value, source) === false) return false;
               if (source === "pi" && Option.isNone(cwd)) {
                 cwd = Option.fromNullOr(extractCwd(value, source) || null);
               }
@@ -1550,6 +1623,7 @@ export const make = Effect.gen(function* () {
                 if (shouldRetainDecodedRecord(source, decoded.value)) {
                   if (source === "claudeAgent") {
                     historyBytes += recordBytes - claudeHistory.push(decoded.value, recordBytes);
+                    if (fullHistory && claudeHistory.droppedMessageCount() > 0) return false;
                   } else if (
                     source === "pi" &&
                     decoded.value.type === "message" &&
@@ -1565,7 +1639,7 @@ export const make = Effect.gen(function* () {
                 }
               }
               recordBytes = 0;
-              reader = createTranscriptJsonReader(reserve, selectTranscriptPath);
+              reader = createTranscriptJsonReader(reserve, select);
               decoder = new TextDecoder();
               recordStarted = false;
               return records.length <= MAX_IMPORT_RECORDS;
@@ -1993,7 +2067,7 @@ export const make = Effect.gen(function* () {
     }));
   });
 
-  const resolveHomes = Effect.fn("AgentSessionScanner.resolveHomes")(function* () {
+  const resolveHomes = Effect.fn("AgentSessionScanner.resolveHomes")(function* (includeDisabled = false) {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
@@ -2008,7 +2082,7 @@ export const make = Effect.gen(function* () {
         readonly config: ProviderInstanceConfig;
       }> = Object.entries(settings.providerInstances)
         .filter(
-          ([, instance]) => instance.driver === source && resolveProviderInstanceEnabled(instance),
+          ([, instance]) => instance.driver === source && (includeDisabled || resolveProviderInstanceEnabled(instance)),
         )
         .map(([instanceId, config]) => ({
           instanceId: ProviderInstanceId.make(instanceId),
@@ -2019,7 +2093,7 @@ export const make = Effect.gen(function* () {
           instanceId: ProviderInstanceId.make(source),
           config: { driver: ProviderDriverKind.make(source) },
         };
-        if (resolveProviderInstanceEnabled(defaultInstance.config)) {
+        if (includeDisabled || resolveProviderInstanceEnabled(defaultInstance.config)) {
           instances.push(defaultInstance);
         }
       }
@@ -2288,6 +2362,96 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const makeHistoryReader = (
+    candidates: ReadonlyArray<Pick<RawCandidate, "source" | "providerInstanceId" | "transcripts">>,
+    budget: {bytesRemaining: number; requireLiteral?: boolean},
+    decompressionBudget: {bytesRemaining: number},
+  ) => {
+    const codexRolloutPaths = new Map<ProviderInstanceId, ReadonlyMap<string, string>>();
+    const codexArchivedRolloutPaths = new Map<string, ReadonlyMap<string, string>>();
+    const indexCodexRollouts = (filePaths: ReadonlyArray<string>) =>
+      new Map(
+        filePaths.flatMap((filePath) => {
+          const match = CODEX_ROLLOUT_ID_PATTERN.exec(filePath);
+          const id = match?.[2] ?? match?.[1];
+          return id === undefined ? [] : [[id, filePath] as const];
+        }),
+      );
+    // A history base may have been archived; archived rollouts are only read as bases, never imported.
+    const codexRolloutPath = Effect.fnUntraced(function* (
+      providerInstanceId: ProviderInstanceId,
+      homePath: string,
+      rolloutId: string,
+    ) {
+      let paths = codexRolloutPaths.get(providerInstanceId);
+      if (paths === undefined) {
+        paths = indexCodexRollouts(
+          candidates.flatMap((candidate) =>
+            candidate.source === "codex" && candidate.providerInstanceId === providerInstanceId
+              ? candidate.transcripts.map((transcript) => transcript.filePath)
+              : [],
+          ),
+        );
+        codexRolloutPaths.set(providerInstanceId, paths);
+      }
+      const found = paths.get(rolloutId);
+      if (found !== undefined) return found;
+      let archived = codexArchivedRolloutPaths.get(homePath);
+      if (archived === undefined) {
+        const archiveDir = path.join(homePath, "archived_sessions");
+        archived = indexCodexRollouts(
+          (yield* listDirectory(archiveDir))
+            .filter((entry) => entry.startsWith("rollout-"))
+            .map((entry) => path.join(archiveDir, entry)),
+        );
+        codexArchivedRolloutPaths.set(homePath, archived);
+      }
+      return archived.get(rolloutId);
+    });
+    // Reads the prefixes a rewound rollout inherits, oldest first. Without all of
+    // them the rollout is imported on its own, as before.
+    const readCodexHistoryBase = Effect.fn("AgentSessionScanner.readCodexHistoryBase")(function* (
+      providerInstanceId: ProviderInstanceId,
+      homePath: string,
+      records: ReadonlyArray<DecodedTranscriptRecord>,
+      historyBytes: number,
+    ) {
+      const prefixes: Array<ReadonlyArray<DecodedTranscriptRecord>> = [];
+      const visited = new Set<string>();
+      for (let base = codexHistoryBase(records); base !== undefined;) {
+        const filePath = visited.has(base.thread_id)
+          ? undefined
+          : yield* codexRolloutPath(providerInstanceId, homePath, base.thread_id);
+        if (filePath === undefined) return null;
+        const compressed = isCompressedTranscript(filePath);
+        if (
+          base.end_byte_offset > (compressed ? decompressionBudget.bytesRemaining : budget.bytesRemaining)
+        ) {
+          return null;
+        }
+        visited.add(base.thread_id);
+        if (budget.requireLiteral && !(yield* Effect.promise(() => literalPath(filePath)))) return null;
+        const stats = yield* statOption(filePath);
+        if (Option.isNone(stats) || stats.value.type !== "File") return null;
+        if (!compressed) budget.bytesRemaining -= base.end_byte_offset;
+        const inherited = yield* readTranscript(
+          filePath,
+          transcriptIdentity(filePath, stats.value),
+          "codex",
+          decompressionBudget,
+          { endByteOffset: base.end_byte_offset, historyBytes },
+        );
+        if (inherited === null) return null;
+        historyBytes = inherited.historyBytes;
+        // The rollout's own session_meta names the thread; inherited ones may name a fork parent.
+        prefixes.unshift(inherited.records.filter((record) => record.type !== "session_meta"));
+        base = codexHistoryBase(inherited.records);
+      }
+      return prefixes.flat();
+    });
+    return readCodexHistoryBase;
+  };
+
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
@@ -2412,97 +2576,17 @@ export const make = Effect.gen(function* () {
     );
     const importedSessions = new Set<string>();
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
-    let bytesRemaining = MAX_IMPORT_BYTES;
+    const budget = { bytesRemaining: MAX_IMPORT_BYTES };
     const decompressionBudget = { bytesRemaining: MAX_IMPORT_BYTES };
     let transcriptsRemaining = MAX_IMPORT_TRANSCRIPTS;
-    const codexRolloutPaths = new Map<ProviderInstanceId, ReadonlyMap<string, string>>();
-    const codexArchivedRolloutPaths = new Map<string, ReadonlyMap<string, string>>();
-    const indexCodexRollouts = (filePaths: ReadonlyArray<string>) =>
-      new Map(
-        filePaths.flatMap((filePath) => {
-          const match = CODEX_ROLLOUT_ID_PATTERN.exec(filePath);
-          const id = match?.[2] ?? match?.[1];
-          return id === undefined ? [] : [[id, filePath] as const];
-        }),
-      );
-    // A history base may have been archived; archived rollouts are only read as bases, never imported.
-    const codexRolloutPath = Effect.fnUntraced(function* (
-      providerInstanceId: ProviderInstanceId,
-      homePath: string,
-      rolloutId: string,
-    ) {
-      let paths = codexRolloutPaths.get(providerInstanceId);
-      if (paths === undefined) {
-        paths = indexCodexRollouts(
-          candidates.flatMap((candidate) =>
-            candidate.source === "codex" && candidate.providerInstanceId === providerInstanceId
-              ? candidate.transcripts.map((transcript) => transcript.filePath)
-              : [],
-          ),
-        );
-        codexRolloutPaths.set(providerInstanceId, paths);
-      }
-      const found = paths.get(rolloutId);
-      if (found !== undefined) return found;
-      let archived = codexArchivedRolloutPaths.get(homePath);
-      if (archived === undefined) {
-        const archiveDir = path.join(homePath, "archived_sessions");
-        archived = indexCodexRollouts(
-          (yield* listDirectory(archiveDir))
-            .filter((entry) => entry.startsWith("rollout-"))
-            .map((entry) => path.join(archiveDir, entry)),
-        );
-        codexArchivedRolloutPaths.set(homePath, archived);
-      }
-      return archived.get(rolloutId);
-    });
-    // Reads the prefixes a rewound rollout inherits, oldest first. Without all of
-    // them the rollout is imported on its own, as before.
-    const readCodexHistoryBase = Effect.fn("AgentSessionScanner.readCodexHistoryBase")(function* (
-      providerInstanceId: ProviderInstanceId,
-      homePath: string,
-      records: ReadonlyArray<DecodedTranscriptRecord>,
-      historyBytes: number,
-    ) {
-      const prefixes: Array<ReadonlyArray<DecodedTranscriptRecord>> = [];
-      const visited = new Set<string>();
-      for (let base = codexHistoryBase(records); base !== undefined;) {
-        const filePath = visited.has(base.thread_id)
-          ? undefined
-          : yield* codexRolloutPath(providerInstanceId, homePath, base.thread_id);
-        if (filePath === undefined) return null;
-        const compressed = isCompressedTranscript(filePath);
-        if (
-          base.end_byte_offset > (compressed ? decompressionBudget.bytesRemaining : bytesRemaining)
-        ) {
-          return null;
-        }
-        visited.add(base.thread_id);
-        const stats = yield* statOption(filePath);
-        if (Option.isNone(stats) || stats.value.type !== "File") return null;
-        if (!compressed) bytesRemaining -= base.end_byte_offset;
-        const inherited = yield* readTranscript(
-          filePath,
-          transcriptIdentity(filePath, stats.value),
-          "codex",
-          decompressionBudget,
-          { endByteOffset: base.end_byte_offset, historyBytes },
-        );
-        if (inherited === null) return null;
-        historyBytes = inherited.historyBytes;
-        // The rollout's own session_meta names the thread; inherited ones may name a fork parent.
-        prefixes.unshift(inherited.records.filter((record) => record.type !== "session_meta"));
-        base = codexHistoryBase(inherited.records);
-      }
-      return prefixes.flat();
-    });
+    const readCodexHistoryBase = makeHistoryReader(candidates, budget, decompressionBudget);
     return Stream.fromIteratorSucceed(eligibleTranscripts.values(), 1).pipe(
       Stream.mapEffect(({ candidate, transcript }) =>
         Effect.gen(function* () {
           const completed = completedByFile.get(
             `${candidate.providerInstanceId}\0${transcript.filePath}`,
           );
-          if (completed === undefined && (transcriptsRemaining === 0 || bytesRemaining === 0)) {
+          if (completed === undefined && (transcriptsRemaining === 0 || budget.bytesRemaining === 0)) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
           const stats = yield* statOption(transcript.filePath);
@@ -2526,13 +2610,13 @@ export const make = Effect.gen(function* () {
           if (
             transcriptsRemaining === 0 ||
             identity.size > MAX_IMPORTED_TRANSCRIPT_BYTES ||
-            identity.size > bytesRemaining ||
+            identity.size > budget.bytesRemaining ||
             (isCompressedTranscript(transcript.filePath) &&
               decompressionBudget.bytesRemaining === 0)
           ) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
-          bytesRemaining -= identity.size;
+          budget.bytesRemaining -= identity.size;
           const snapshot = yield* readTranscript(
             transcript.filePath,
             identity,
@@ -2634,7 +2718,280 @@ export const make = Effect.gen(function* () {
     completedSources = [],
   ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
 
-  return AgentSessionScanner.of({ scan, recentThreads });
+  interface BrowseFile extends ExternalFile {
+    readonly nativeFile?: TranscriptCandidate;
+    readonly instance: ProviderInstanceId;
+    readonly eligible: boolean;
+    readonly mtimeMs: number;
+    readonly names?: ReadonlyMap<string, string>;
+  }
+  const browseIdentity = Effect.fn("AgentSessionScanner.browseIdentity")(function* (file: ExternalFile) {
+    const stat = yield* statOption(file.filePath);
+    if (Option.isNone(stat) || stat.value.type !== "File") return null;
+    const identity = transcriptIdentity(file.filePath, stat.value);
+    if (file.storage !== "sqlite" && file.storage !== "sqlite-v2") return identity;
+    const walPath = file.filePath + "-wal";
+    const wal = yield* statOption(walPath);
+    if (Option.isNone(wal)) return identity;
+    if (wal.value.type !== "File" || !(yield* Effect.promise(() => literalPath(walPath)))) return null;
+    const log = transcriptIdentity(walPath, wal.value);
+    // Persist both stamps in the existing string identity. SQLite can reuse a WAL at the same size.
+    return {
+      ...identity,
+      inode: JSON.stringify([identity.inode, identity.mtimeMs, log.inode, log.mtimeMs, log.size]),
+      mtimeMs: Math.max(identity.mtimeMs ?? 0, log.mtimeMs ?? 0),
+    };
+  });
+  type Handle = {file: BrowseFile; source: AgentSessionImportSource; digest: string};
+  interface Catalog {
+    files: BrowseFile[];
+    handles: Map<string, Handle>;
+    seen: Set<string>;
+    expires: number;
+    truncated: boolean;
+    readBase: ReturnType<typeof makeHistoryReader>;
+    pages: Map<number, AgentSessionBrowseResult>;
+    imported: ReturnType<typeof makeImportedTranscriptIndex>;
+  }
+  // Keep only descriptors and short summaries between calls. Never accept paths or native IDs from a selection.
+  const catalogs = new Map<string, Catalog>();
+  const pageLock = yield* Semaphore.make(1);
+  const makeCatalog = Effect.fn("AgentSessionScanner.catalog")(function* (input: {source?: AgentSessionSource; customPath?: string}) {
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(cause => new AgentSessionScanError({operation:"read-settings",cause})),
+    );
+    const files: BrowseFile[] = [];
+    let truncated = false;
+    const bases: Array<Pick<RawCandidate, "source" | "providerInstanceId" | "transcripts">> = [];
+    if (!input.customPath) {
+      const homes = yield* resolveHomes(true);
+      for (const [source, directories] of homes) {
+        if (input.source && input.source !== source) continue;
+        const discover = source === "codex" ? discoverCodexTranscripts : source === "pi" ? discoverPiTranscripts : discoverClaudeTranscripts;
+        for (const {homePath,providerInstanceId} of directories) {
+          const result = yield* discover(homePath,providerInstanceId,MAX_DISCOVERY_OPERATIONS_PER_SOURCE);
+          truncated ||= result.truncated || result.transcripts.length > MAX_TRANSCRIPTS_PER_SOURCE;
+          const transcripts = result.transcripts.sort((a,b)=>b.mtimeMs-a.mtimeMs).slice(0, MAX_TRANSCRIPTS_PER_SOURCE);
+          const names = source === "codex" ? yield* readCodexThreadNames(homePath) : undefined;
+          if (source === "codex") bases.push({source,providerInstanceId,transcripts});
+          for (const nativeFile of transcripts) {
+            files.push({source, nativeFile, filePath:nativeFile.filePath, mtimeMs:nativeFile.mtimeMs, instance:providerInstanceId,
+              eligible:true, ...(names ? {names} : {})});
+          }
+        }
+      }
+    }
+    const external = yield* Effect.tryPromise(() => discoverExternalFiles({home:homeDir, stateDir:serverConfig.stateDir, ...input})).pipe(
+      Effect.orElseSucceed(() => ({files: [] as ExternalFile[],truncated:true})),
+    );
+    truncated ||= external.truncated;
+    const instances = Object.entries(settings.providerInstances).filter(([,config])=>resolveProviderInstanceEnabled(config));
+    for (const file of external.files) {
+      const provider = instances.find(([id,config])=>{
+        if (file.source === "antigravity") return config.driver === "antigravity" && (!file.profile || file.profile === id || file.profile === sessionDigest(id));
+        if (file.source !== "codebuddy") return false;
+        if (/^(?:codebuddy|workbuddy)$/i.test(config.driver)) return true;
+        if (config.driver !== "acpRegistry" || !config.config || typeof config.config !== "object") return false;
+        const agent = "agentId" in config.config ? config.config.agentId : null;
+        const command = "commandPath" in config.config ? config.config.commandPath : null;
+        return (typeof agent === "string" && /^(?:codebuddy|workbuddy)(?:-code|-acp)?$/i.test(agent)) ||
+          (typeof command === "string" && /^(?:codebuddy|workbuddy)(?:-code|-acp)?(?:\.exe|\.cmd)?$/i.test(path.basename(command)));
+      });
+      const identity = yield* browseIdentity(file);
+      if (identity?.mtimeMs == null) continue;
+      files.push({...file, mtimeMs:identity.mtimeMs, instance:ProviderInstanceId.make(provider?.[0] ?? file.source),
+        eligible:file.source !== "customFile" && provider !== undefined});
+    }
+    files.sort((a,b)=> {
+      // Prefer full chat records over the prompt-only Gemini activity log.
+      const priority = (f: BrowseFile) => f.filePath.endsWith("logs.json") || f.filePath.endsWith("transcript_full.jsonl") ? 1 : 0;
+      return priority(a)-priority(b) || b.mtimeMs-a.mtimeMs;
+    });
+    const runtimeRows = yield* runtimes.list().pipe(Effect.mapError(cause=>new AgentSessionScanError({operation:"read-projects",cause})));
+    const imported = makeImportedTranscriptIndex(runtimeRows);
+    const now = yield* Clock.currentTimeMillis;
+    for (const [key,catalog] of catalogs) if (catalog.expires < now) catalogs.delete(key);
+    if (catalogs.size >= 4) catalogs.delete(catalogs.keys().next().value!);
+    const key = crypto.randomUUID();
+    const catalog: Catalog = {files,handles:new Map(),seen:new Set(),pages:new Map(),expires:now+30*60_000,truncated,imported,
+      readBase:makeHistoryReader(bases,{bytesRemaining:MAX_IMPORT_BYTES,requireLiteral:true},{bytesRemaining:MAX_IMPORT_BYTES})};
+    catalogs.set(key,catalog);
+    return {key,catalog};
+  });
+
+  const readFileSessions = Effect.fn("AgentSessionScanner.readFileSessions")(function* (catalog: Catalog,file: BrowseFile) {
+    if (!(yield* Effect.promise(() => literalPath(file.filePath)))) return [];
+    const identity = yield* browseIdentity(file);
+    if (!identity) return [];
+    const native = file.nativeFile;
+    const mtimeMs = identity.mtimeMs ?? file.mtimeMs;
+    if (native && identity.size > MAX_IMPORTED_TRANSCRIPT_BYTES) {
+      catalog.truncated = true;
+      return [];
+    }
+    const parseNative: NativeParser = (source, rows, fallback) => {
+      let cwd: string | null = null;
+      const records: DecodedTranscriptRecord[] = [];
+      for (const row of rows) {
+        const root = extractCwd(row,source);
+        if (root === false) return null;
+        cwd ??= root;
+        const decoded = decodeTranscriptValue(row);
+        if (Option.isSome(decoded)) records.push(decoded.value);
+        else if (source === "pi") records.push(...Option.toArray(decodePiEntryLinks(row)));
+      }
+      if (source === "codex" && codexHistoryBase(records)) return null;
+      const fields = source === "claudeAgent" ? records.reduce(foldClaudeFields, emptyClaudeFields) : emptyClaudeFields;
+      const thread = parseAgentSessionRecords({source,providerInstanceId:file.instance, lastActiveAtMs:mtimeMs,
+        fallbackSessionId:fallback,historyLimit:MAX_IMPORT_RECORDS},records,fields,0);
+      return thread && thread !== "empty" ? {...thread,cwd} : null;
+    };
+    let sessions: ExternalTranscript[] = [];
+    let streamSource = native ? file.source : undefined;
+    if (!native) {
+      sessions = yield* Effect.tryPromise(() =>
+        readExternalFile(file, mtimeMs, parseNative, (detected) => {
+          if (detected === "codex" || detected === "claudeAgent" || detected === "pi") {
+            streamSource = detected;
+          } else {
+            catalog.truncated = true;
+          }
+        }),
+      ).pipe(Effect.orElseSucceed(() => [] as ExternalTranscript[]));
+    }
+    if (streamSource) {
+      const snapshot = yield* readTranscript(
+        file.filePath, identity, streamSource, { bytesRemaining: MAX_IMPORTED_TRANSCRIPT_BYTES }, undefined, true,
+      );
+      if (!snapshot) return [];
+      const needsBase = streamSource === "codex" && codexHistoryBase(snapshot.records) !== undefined;
+      const inherited = needsBase && native
+        ? yield* catalog.readBase(file.instance, native.homePath, snapshot.records, snapshot.historyBytes)
+        : null;
+      if (needsBase && !inherited) return [];
+      const thread = parseAgentSessionRecords({source:streamSource,providerInstanceId:file.instance,lastActiveAtMs:mtimeMs,
+        fallbackSessionId:path.basename(file.filePath,isCompressedTranscript(file.filePath) ? COMPRESSED_TRANSCRIPT_SUFFIX : ".jsonl"),
+        historyLimit:MAX_IMPORT_RECORDS},
+        inherited ? [...inherited,...snapshot.records] : snapshot.records,snapshot.claudeFields,snapshot.droppedMessageCount);
+      if (thread && thread !== "empty") sessions = [{...thread,cwd:Option.getOrNull(snapshot.cwd)}];
+    }
+    const after = yield* browseIdentity(file);
+    if (!after || !sameTranscriptIdentity(identity,after) ||
+        !(yield* Effect.promise(() => literalPath(file.filePath)))) return [];
+    const results: Array<{thread:AgentSessionThread; source:AgentSessionImportSource; cwd:string|null; digest:string}> = [];
+    for (const session of sessions) {
+      if (session.messages.length > 20_000 || session.omittedMessageCount > 0) {
+        catalog.truncated = true;
+        continue;
+      }
+      if (!session.providerSessionId.trim() || session.providerSessionId.length>256) continue;
+      const source: AgentSessionImportSource = {...identity,provider:session.source,providerInstanceId:file.instance,providerSessionId:session.providerSessionId};
+      const cwd = session.cwd && session.cwd.length <= 4096 ? yield* projectCwd(session.cwd,native?.projectRoots) : null;
+      const thread: AgentSessionThread = {...session,providerInstanceId:file.instance,
+        title:(file.names?.get(session.providerSessionId) || session.title).slice(0,240).trim() || "Imported conversation",
+        model:session.model?.trim().slice(0,180) || null};
+      results.push({thread,cwd,source,digest:sessionDigest(JSON.stringify([cwd,thread.messages]))});
+    }
+    return results;
+  }, importReadLock.withPermits(1));
+
+  const emptyPage = (truncated = false): AgentSessionBrowseResult => ({sessions:[], nextCursor:null, truncated, skippedCount:0});
+  const checkHistory = Effect.fn("AgentSessionScanner.checkHistory")(function* (
+    sessions: AgentSessionSummary[],
+  ) {
+    const ids = sessions.flatMap((item) => item.importedThreadId === null ? [] : [item.importedThreadId]);
+    if (ids.length === 0) return sessions;
+    const rows = yield* sql<{
+      threadId: ThreadId;
+      hasRuns: number;
+      messageCount: number;
+      truncated: number;
+    }>`
+      SELECT t.thread_id AS "threadId",
+        EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+                WHERE r.thread_id = t.thread_id) AS "hasRuns",
+        (SELECT count(*) FROM orchestration_v2_projection_messages m
+         WHERE m.thread_id = t.thread_id) AS "messageCount",
+        EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+                WHERE i.turn_item_id = ${HISTORY_NOTICE_PREFIX} || t.thread_id
+                  AND i.thread_id = t.thread_id AND i.type = 'system_notice'
+                  AND json_extract(i.payload_json, '$.message') IS NOT ${RESTORED_HISTORY_NOTICE}) AS truncated
+      FROM orchestration_v2_projection_threads t
+      WHERE t.thread_id IN ${sql.in(ids)} AND t.deleted_at IS NULL
+    `.pipe(Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-projects", cause })));
+    const byId = new Map(rows.map((row) => [row.threadId, row]));
+    return sessions.map((item) => {
+      if (item.importedThreadId === null) return item;
+      const history = byId.get(item.importedThreadId);
+      if (!history) return { ...item, importedThreadId: null, alreadyImported: false };
+      return {
+        ...item,
+        alreadyImported: history.hasRuns !== 0 || (item.alreadyImported &&
+          history.truncated === 0 && history.messageCount >= item.messageCount),
+      };
+    });
+  });
+  const browsePage = Effect.fn("AgentSessionScanner.browsePage")(function* (input: AgentSessionBrowseInput & {customPath?: string}) {
+    const [cursorKey,position] = input.cursor?.split(":") ?? [];
+    const offset = Number(position ?? 0);
+    if (input.cursor && (!cursorKey || !position)) return emptyPage(true);
+    const {key,catalog} = cursorKey ? {key:cursorKey,catalog:catalogs.get(cursorKey)} : yield* makeCatalog(input);
+    if (!catalog || catalog.expires < (yield* Clock.currentTimeMillis) || !Number.isSafeInteger(offset) || offset<0 || offset>catalog.files.length) return emptyPage(true);
+    const cached = catalog.pages.get(offset);
+    if (cached) return cached;
+    if (offset && !Array.from(catalog.pages.values()).some(page=>page.nextCursor === input.cursor)) return emptyPage(true);
+    const sessions: AgentSessionSummary[] = [];
+    let skippedCount = 0;
+    let index = offset;
+    while (index < catalog.files.length && index < offset+48 && sessions.length < 100) {
+      const file = catalog.files[index++]!;
+      const items = yield* readFileSessions(catalog,file);
+      if (!items.length) skippedCount++;
+      for (const {thread,source,cwd,digest} of items) {
+        const name = sessionKey(source);
+        if (catalog.seen.has(name)) continue;
+        if (catalog.handles.size >= 10_000) {catalog.truncated=true; index=catalog.files.length; break;}
+        catalog.seen.add(name);
+        const id = key+":"+crypto.randomUUID();
+        catalog.handles.set(id,{file,source,digest});
+        const imported = catalog.imported.find(source);
+        sessions.push({id,source:thread.source,title:thread.title,model:thread.model,cwd,
+          messageCount:thread.messages.length+thread.omittedMessageCount,updatedAt:thread.updatedAt,
+          importedThreadId:imported?.threadId ?? null, alreadyImported:!!imported && sameTranscriptIdentity(imported.source,source)});
+      }
+    }
+    const result = {sessions:yield* checkHistory(sessions),nextCursor:index < catalog.files.length ? key+":"+index : null,skippedCount,truncated:catalog.truncated};
+    catalog.pages.set(offset,result);
+    return result;
+  },pageLock.withPermits(1));
+
+  const browse: AgentSessionScanner["Service"]["browse"] = (input) => browsePage(input);
+  const inspectPath: AgentSessionScanner["Service"]["inspectPath"] = ({path:target}) => {
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(target)) return Effect.succeed(emptyPage());
+    const expanded = expandHomePath(target,homeDir);
+    return localAbsolutePath(expanded) ? browsePage({customPath:expanded}) : Effect.succeed(emptyPage());
+  };
+  const selectedThread: AgentSessionScanner["Service"]["selectedThread"] = Effect.fn("AgentSessionScanner.selectedThread")(function* (id) {
+    const catalog = catalogs.get(id.split(":",1)[0]!);
+    const handle = catalog?.handles.get(id);
+    if (!catalog || !handle || catalog.expires < (yield* Clock.currentTimeMillis)) return null;
+    const items = yield* readFileSessions(catalog,handle.file);
+    const match = items.find(item=>item.digest===handle.digest && sessionKey(item.source)===sessionKey(handle.source) && sameTranscriptIdentity(item.source,handle.source));
+    if (!match) return null;
+    return {_tag:"Importable" as const,thread:match.thread,source:match.source,worktree:null,
+      selection:{id,cwd:match.cwd,native:handle.file.eligible}};
+  });
+
+  const preview: AgentSessionScanner["Service"]["preview"] = Effect.fn("AgentSessionScanner.preview")(function* ({id}) {
+    const item = yield* selectedThread(id);
+    if (!item) return {available:false,messages:[],omittedMessageCount:0};
+    const all = item.thread.messages;
+    const shown = all.length > 8 ? [...all.slice(0,4),...all.slice(-4)] : all;
+    return {available:true,messages:shown.map(m=>({...m,text:m.text.slice(0,4096),clipped:m.text.length>4096})),
+      omittedMessageCount:item.thread.omittedMessageCount+all.length-shown.length};
+  });
+
+  return AgentSessionScanner.of({ scan, recentThreads, browse, inspectPath, preview, selectedThread });
 });
 
 export const layer = Layer.effect(AgentSessionScanner, make).pipe(

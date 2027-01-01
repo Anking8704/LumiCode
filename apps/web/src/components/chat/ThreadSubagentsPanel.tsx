@@ -41,11 +41,16 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   ChevronDownIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleXIcon,
   GitBranchIcon,
   GitForkIcon,
+  ListFilterIcon,
+  PlayIcon,
   SquareIcon,
 } from "lucide-react";
-import { createContext, Fragment, use, useState, type ReactNode } from "react";
+import { createContext, Fragment, use, useRef, useState, type ReactNode } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
@@ -90,6 +95,7 @@ import { EnvironmentSubagentAvatar } from "./V2LifecycleRow";
 import {
   countSubagentDeckSummary,
   filterAndPrioritizeSubagentRows,
+  partitionCompletedSubagentRows,
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
   type PanelSubagentStopTarget,
@@ -119,7 +125,7 @@ interface PanelCtxValue {
     ThreadId,
     ReadonlyArray<ThreadSubagentOverviewRow>
   >;
-  readonly stoppingId: string | null;
+  readonly stoppingIds: ReadonlySet<string>;
   readonly canOperate: boolean;
   readonly canOperateWorkflow: boolean;
   readonly openSideThread: (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
@@ -171,7 +177,7 @@ function RowActionButton(props: {
         <Button
           data-subagent-action=""
           variant="ghost"
-          size="icon-micro"
+          size="icon-sm"
           aria-label={props.label}
           disabled={props.disabled}
           onClick={(event) => {
@@ -520,8 +526,8 @@ function SubagentRowItem(props: {
   });
   const stopKey =
     stopTarget?.kind === "workflow"
-      ? stopTarget.input.subagentId
-      : (childThreadId ?? subagent?.id ?? row.key);
+      ? `workflow:${stopTarget.input.subagentId}`
+      : `agent:${childThreadId ?? subagent?.id ?? row.key}`;
   const openTrigger = (id: ThreadId | null) =>
     id !== null ? trigger((intent) => ctx.openSideThread(id, intent)) : null;
   const openDot = (id: ThreadId | null) =>
@@ -727,7 +733,7 @@ function SubagentRowItem(props: {
           workflowGroup !== null ? (
             <Button
               variant="ghost"
-              size="icon-micro"
+              size="icon-sm"
               aria-expanded={workflowExpanded}
               aria-label={
                 workflowExpanded ? gt`Collapse ${{ label: title }}` : gt`Expand ${{ label: title }}`
@@ -761,10 +767,10 @@ function SubagentRowItem(props: {
                       <T>Stop subagent</T>
                     )
                   }
-                  disabled={ctx.stoppingId !== null}
+                  disabled={ctx.stoppingIds.has(stopKey)}
                   onClick={() => ctx.stopTarget(stopKey, stopTarget)}
                 >
-                  {ctx.stoppingId === stopKey ? (
+                  {ctx.stoppingIds.has(stopKey) ? (
                     <Spinner size="xs" />
                   ) : (
                     <SquareIcon aria-hidden className="size-3 fill-current text-destructive" />
@@ -862,8 +868,10 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(environmentId),
   );
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
-  const [deckFilter, setDeckFilter] = useState<SubagentDeckFilter>("active");
+  const pendingStops = useRef(new Set<string>());
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [deckFilter, setDeckFilter] = useState<SubagentDeckFilter>("all");
+  const [completedOpen, setCompletedOpen] = useState(false);
 
   const currentThread = projection?.thread ?? currentShell?.source ?? null;
   const overview = deriveThreadSubagentsOverview({
@@ -875,17 +883,21 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     resolve: m,
   });
   const deckSummary = countSubagentDeckSummary(overview.rows);
-  const visibleRows = filterAndPrioritizeSubagentRows(overview.rows, deckFilter);
+  const filtered = filterAndPrioritizeSubagentRows(overview.rows, deckFilter);
+  const { visible: visibleRows, completed } = deckFilter === "all"
+    ? partitionCompletedSubagentRows(filtered)
+    : { visible: filtered, completed: [] };
   const deckFilters: ReadonlyArray<{
     readonly filter: SubagentDeckFilter;
     readonly label: string;
     readonly count: number;
+    readonly icon: typeof BotIcon;
   }> = [
-    { filter: "all", label: gt`All`, count: deckSummary.total },
-    { filter: "active", label: gt`Running`, count: deckSummary.active },
-    { filter: "attention", label: gt`Attention`, count: deckSummary.attention },
-    { filter: "failed", label: gt`Failed`, count: deckSummary.failed },
-    { filter: "completed", label: gt`Done`, count: deckSummary.completed },
+    { filter: "all", label: gt`All`, count: deckSummary.total, icon: ListFilterIcon },
+    { filter: "attention", label: gt`Attention`, count: deckSummary.attention, icon: CircleAlertIcon },
+    { filter: "failed", label: gt`Failed`, count: deckSummary.failed, icon: CircleXIcon },
+    { filter: "active", label: gt`Running`, count: deckSummary.active, icon: PlayIcon },
+    { filter: "completed", label: gt`Done`, count: deckSummary.completed, icon: CircleCheckIcon },
   ];
 
   const projectsById = new Map<string, ReturnType<typeof useProjects>[number]>();
@@ -905,14 +917,18 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     });
   };
   const stopTarget = async (stopKey: string, target: PanelSubagentStopTarget) => {
-    if (stoppingId !== null) return;
-    setStoppingId(stopKey);
-    const result =
+    const pending = pendingStops.current;
+    if (pending.has(stopKey)) return;
+    pending.add(stopKey);
+    setStoppingIds(new Set(pending));
+    const operation =
       target.kind === "workflow"
-        ? await stopWorkflowCommand({ environmentId, input: target.input })
-        : await interruptTurn({ environmentId, input: target.input });
-    setStoppingId(null);
-    if (result._tag === "Failure") {
+        ? stopWorkflowCommand({ environmentId, input: target.input })
+        : interruptTurn({ environmentId, input: target.input });
+    const result = await operation.catch(() => null);
+    pending.delete(stopKey);
+    setStoppingIds(new Set(pending));
+    if (result === null || result._tag === "Failure") {
       toastManager.add({
         type: "error",
         title:
@@ -978,7 +994,7 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           providersByEnvironment,
           openSurfaceIds: new Set(openSurfaces.map((surface) => surface.id)),
           workflowMemberDescendants: overview.workflowMemberDescendants,
-          stoppingId,
+          stoppingIds,
           canOperate,
           canOperateWorkflow,
           openSideThread: (targetThreadId, intent) => {
@@ -998,14 +1014,14 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           stopTarget: (stopKey, target) => void stopTarget(stopKey, target),
         }}
       >
-        <div data-testid="thread-subagents-panel" className="flex h-full min-h-0 flex-col">
+        <div data-testid="thread-subagents-panel" className="@container/deck flex h-full min-h-0 min-w-0 flex-col">
           <div
             role="group"
             aria-label={gt`Subagent status`}
             data-subagent-deck-bar=""
-            className="flex flex-wrap items-center gap-1 border-b border-border/60 px-2 py-1.5"
+            className="grid shrink-0 grid-cols-[repeat(5,minmax(2.75rem,1fr))] gap-0.5 overflow-x-auto border-b border-border/60 px-1.5 py-1.5"
           >
-            {deckFilters.map(({ filter, label, count }) => {
+            {deckFilters.map(({ filter, label, count, icon: Icon }) => {
               const selected = deckFilter === filter;
               const emphasized =
                 count > 0 && filter === "attention"
@@ -1018,19 +1034,21 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                   key={filter}
                   type="button"
                   aria-pressed={selected}
+                  aria-label={`${label} (${count})`}
+                  title={label}
                   data-subagent-deck-filter={filter}
                   onClick={() => setDeckFilter(filter)}
                   className={cn(
-                    "inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border px-1.5 text-2xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "inline-flex min-h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11",
                     selected
                       ? "border-primary/30 bg-accent"
                       : "border-transparent hover:bg-accent/60",
-                    count === 0 && !selected && "opacity-45",
                     emphasized ?? (selected ? "text-foreground" : "text-muted-foreground"),
                   )}
                 >
-                  <span>{label}</span>
-                  <span className="tabular-nums">{count}</span>
+                  <Icon aria-hidden className="size-3.5 shrink-0 @min-[31rem]/deck:hidden" />
+                  <span className="hidden min-w-0 truncate @min-[31rem]/deck:block">{label}</span>
+                  <span className="min-w-0 truncate tabular-nums">{count}</span>
                 </button>
               );
             })}
@@ -1043,11 +1061,30 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
                     <SubagentRowItem key={row.key} row={row} />
                   ))}
                 </ul>
-              ) : (
+              ) : completed.length === 0 ? (
                 <p className="px-2 py-4 text-center text-xs text-muted-foreground">
                   <T>No subagents match this filter</T>
                 </p>
-              )}
+              ) : null}
+              {completed.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    aria-expanded={completedOpen}
+                    onClick={() => setCompletedOpen((open) => !open)}
+                    className="mt-1 flex min-h-9 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <ChevronDownIcon aria-hidden className={cn("size-3.5 motion-safe:transition-transform", !completedOpen && "-rotate-90")} />
+                    <T>Completed</T>
+                    <span className="tabular-nums">{completed.length}</span>
+                  </button>
+                  {completedOpen ? (
+                    <ul aria-label={gt`Completed subagents`} className="m-0 flex list-none flex-col p-0">
+                      {completed.map((row) => <SubagentRowItem key={row.key} row={row} />)}
+                    </ul>
+                  ) : null}
+                </>
+              ) : null}
               {familyReadState === "failed" ? (
                 <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-2 text-xs text-muted-foreground">
                   <span className="min-w-0 truncate">

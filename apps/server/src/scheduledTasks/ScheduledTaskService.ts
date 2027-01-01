@@ -96,6 +96,7 @@ import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookF
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
 import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
+import * as ScheduledTaskHistory from "./ScheduledTaskHistory.ts";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
 
@@ -264,6 +265,7 @@ interface ScheduledTaskRow {
   readonly updated_at: string;
   readonly next_run_at: string | null;
   readonly last_run_at: string | null;
+  readonly last_run_completed_at?: string | null;
   readonly last_run_status: string;
   readonly last_run_error: string | null;
   readonly last_run_queued: number;
@@ -614,9 +616,10 @@ export const layer = Layer.effect(
       Effect.asVoid,
     );
 
-    const selectAllRows = () =>
+    const selectAllRows = (includeTimings = false) =>
       sql<ScheduledTaskRow>`
       SELECT
+        ${includeTimings ? ScheduledTaskHistory.latestCompletion(sql) : sql`NULL`} AS last_run_completed_at,
         task_id,
         title,
         prompt,
@@ -651,11 +654,20 @@ export const layer = Layer.effect(
     `.pipe(NodeSqliteClient.readOnly);
 
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
-      const rows = yield* selectAllRows();
+      const rows = yield* selectAllRows(true);
+      const failures = rows.some((row) => row.last_run_status === "failed" && !row.last_run_completed_at)
+        ? yield* ScheduledTaskHistory.failureCompletions(sql)
+        : [];
+      const byTask = new Map(failures.map((failure) => [failure.task_id, failure] as const));
       const origin = yield* readWebhookOrigin;
       return yield* Effect.forEach(
         rows,
-        (row) => decodeRow(row, origin).pipe(Effect.map(withPolicy)),
+        (row) => decodeRow(row, origin).pipe(Effect.map((task) => {
+          const failure = byTask.get(task.id);
+          const completed = row.last_run_completed_at ??
+            (failure && failure.started_at === task.lastRunAt ? failure.completed_at : null);
+          return { ...withPolicy(task), ...(completed ? { lastRunCompletedAt: completed } : {}) };
+        })),
         { concurrency: 1 },
       );
     });
@@ -1674,6 +1686,15 @@ export const layer = Layer.effect(
                 WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
               if (counted.length > 0) written = yield* completion;
             }
+          }
+          if (written && lastRunError !== null) {
+            yield* ScheduledTaskHistory.rememberDispatchFailure(sql, {
+              id: task.id,
+              startedAt: startedAtIso,
+              completedAt: completed.updatedAt,
+              trigger,
+              error: lastRunError,
+            });
           }
           // A row recreated mid-run is not this run's, so report what is stored.
           return { recorded: written ? completed : current, written };

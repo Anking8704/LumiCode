@@ -28,6 +28,7 @@ import {
   MoonIcon,
   SquareIcon,
 } from "lucide-react";
+import { useSecondSubscription } from "../../hooks/useNowSecond";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   createContext,
@@ -127,8 +128,9 @@ const noTick = () => 0;
 /** The clock a run is told by: to the second while it is under way, to the minute after. */
 function useRunNowMs(live: boolean): number {
   const minute = useNowMs();
+  const subscribe = useSecondSubscription();
   const second = useSyncExternalStore(
-    live ? secondTick.subscribe : never,
+    live ? subscribe : never,
     live ? secondTick.getSnapshot : noTick,
     live ? secondTick.getSnapshot : noTick,
   );

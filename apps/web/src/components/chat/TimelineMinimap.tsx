@@ -1,5 +1,12 @@
 import { resolveTimelineMinimapPreview, type TimelineMinimapItem } from "./timelineMinimapItems";
-import { useImperativeHandle, useRef, useState, type MouseEvent, type Ref } from "react";
+import {
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type Ref,
+} from "react";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Button } from "../ui/button";
@@ -40,6 +47,7 @@ export function TimelineMinimap({
   hitStrip: { left: hitStripLeft, width: hitStripWidth },
   items,
   stripMap,
+  onMarksChanged,
   onWheel,
   onSelect,
 }: {
@@ -52,6 +60,7 @@ export function TimelineMinimap({
   }>;
   items: ReadonlyArray<TimelineMinimapItem>;
   stripMap: Map<string, HTMLSpanElement>;
+  onMarksChanged?: () => void;
   onWheel: (event: WheelEvent) => void;
   onSelect: (item: TimelineMinimapItem) => void;
 }) {
@@ -69,7 +78,6 @@ export function TimelineMinimap({
   const [railHeight, setRailHeight] = useState(0);
   const railRef = (node: HTMLDivElement | null) => {
     if (!node) return;
-    setRailHeight(node.getBoundingClientRect().height);
     return observeResize(node, ([entry]) => {
       if (entry) setRailHeight(entry.contentRect.height);
     });
@@ -107,11 +115,17 @@ export function TimelineMinimap({
 
   // A rail too short for every item groups neighbours onto one strip; the pointer and
   // keyboard still resolve single items.
-  const markCount = resolveTimelineMinimapMarkCount(items.length, railHeight);
+  // Wait for the initial observer measurement before mounting hundreds of redundant marks.
+  const markCount = railHeight > 0 ? resolveTimelineMinimapMarkCount(items.length, railHeight) : 0;
   const marks: TimelineMinimapItem[][] = Array.from({ length: markCount }, () => []);
-  for (const [index, item] of items.entries()) {
-    marks[resolveTimelineMinimapMarkIndex(index, items.length, markCount)]?.push(item);
-  }
+  if (markCount > 0)
+    for (const [index, item] of items.entries()) {
+      marks[resolveTimelineMinimapMarkIndex(index, items.length, markCount)]?.push(item);
+    }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Remapped strips need the current viewport even if scrolling has stopped.
+  useLayoutEffect(() => {
+    onMarksChanged?.();
+  }, [items, markCount, onMarksChanged]);
   const activeMarkIndex =
     resolvedActiveIndex === null
       ? null

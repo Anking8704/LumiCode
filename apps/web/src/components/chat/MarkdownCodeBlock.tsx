@@ -6,12 +6,8 @@ import React, { use, useEffect, useState, type ReactNode } from "react";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import type { DiffThemeName } from "../../lib/diffRendering";
-import {
-  createIncrementalHighlightedDocument,
-  highlightCodeToHast,
-} from "../../lib/incrementalHighlighting";
 import { LRUCache } from "../../lib/lruCache";
-import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { getSyntaxHighlighterPromise, loadHighlightEngine } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
 import {
   hasSpecificPierreIconForFileName,
@@ -331,6 +327,7 @@ function UncachedShikiCodeBlock({
   preserveLines,
 }: UncachedShikiCodeBlockProps) {
   const highlighter = use(getSyntaxHighlighterPromise(language));
+  const { createIncrementalHighlightedDocument, highlightCodeToHast } = use(loadHighlightEngine());
   const incrementalHighlight = preserveLines
     ? createIncrementalHighlightedDocument(highlighter, language, themeName)
     : null;

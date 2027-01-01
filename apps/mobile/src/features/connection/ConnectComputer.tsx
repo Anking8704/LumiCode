@@ -83,7 +83,7 @@ export function ConnectComputer(props: {
           />
         </View>
         <Text className="mt-5 text-center text-sm leading-normal text-foreground-muted">
-          {gt`Use the same Wi-Fi or a Tailscale address. Public addresses require HTTPS.`}
+          {gt`At home, pair on the same Wi-Fi. For access away from home, connect both devices to Tailscale and add the computer’s Tailscale address as a backup route. Public addresses require HTTPS.`}
         </Text>
       </View>
     </ScreenScrollView>

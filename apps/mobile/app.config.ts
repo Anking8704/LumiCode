@@ -185,7 +185,7 @@ const config: ExpoConfig = {
   slug: "lumicode",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.LUMICODE_MOBILE_VERSION ?? "0.2.2",
+  version: repoEnv.LUMICODE_MOBILE_VERSION ?? "0.3.0",
   orientation: "portrait",
   icon: appIcon,
   userInterfaceStyle: "automatic",
@@ -232,7 +232,8 @@ const config: ExpoConfig = {
   android: {
     icon: appIcon,
     package: variant.identifier,
-    versionCode: 202,
+    versionCode: 300,
+    permissions: ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_DATA_SYNC", "android.permission.POST_NOTIFICATIONS", "android.permission.ACCESS_NETWORK_STATE"],
     allowBackup: false,
     adaptiveIcon: {
       backgroundColor: frostveilBlue,

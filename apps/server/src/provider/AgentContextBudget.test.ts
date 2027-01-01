@@ -32,6 +32,7 @@ import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as ArtifactCleanupService from "../maintenance/ArtifactCleanupService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -305,6 +306,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(ArtifactCleanupService.layer),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -344,6 +346,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         inputSchema,
       }));
       expect(catalog.some(({ name }) => name === "lumi_thread_organize")).toBe(true);
+      expect(catalog.some(({ name }) => name === "lumi_host_resources_check")).toBe(true);
+      expect(catalog.some(({ name }) => name === "lumi_cleanup_artifacts")).toBe(true);
       expect(
         [claudeSystemAppend(), codexAdditionalContext(), JSON.stringify(catalog)].join("\n"),
       ).not.toMatch(/\bT3\b|\bt3_[a-z]|<t3_code_|t3-(?:thread|context):\/\//u);

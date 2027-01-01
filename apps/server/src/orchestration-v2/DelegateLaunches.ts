@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import type { EffectOutboxError } from "./EffectOutbox.ts";
 
 // A provider accepts a turn before it sends the first retry. Count recent launches
@@ -642,9 +643,24 @@ const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
 
+  const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
+  // Only pending delegates sample. A grant is spaced even across unrelated providers.
+  const memory = host && (yield* Effect.cachedWithTTL(
+    host.readPressure.pipe(
+      Effect.map((pressure) => pressure.memory),
+      Effect.timeoutOption("1 second"),
+      Effect.map(Option.getOrElse(() => "none" as const)),
+    ),
+    "4 seconds",
+  ));
+  let nextMemoryGrant: number | undefined;
   let sequence = 0;
   const dispatch = Effect.gen(function* () {
+    const queued = accounts.values().some((account) => account.pending.size > 0);
+    const severe = queued && memory && (yield* memory) === "severe";
     const now = yield* Clock.currentTimeMillis;
+    if (!severe && queued) nextMemoryGrant = undefined;
+    if (severe) nextMemoryGrant ??= now + 5_000;
     let deadline = Infinity;
     // A slow boot stops occupying a shared worker slot after the outbox
     // escape time, but still counts against its own account until acceptance.
@@ -719,6 +735,14 @@ const make = Effect.gen(function* () {
       if (!job) continue;
       const local = starting.get(account) ?? 0;
       if (occupied >= job.slot.capacity || local >= job.slot.capacity) continue;
+      if (severe && nextMemoryGrant !== undefined) {
+        if (now < nextMemoryGrant) {
+          deadline = Math.min(deadline, nextMemoryGrant, now + 5_000);
+          continue;
+        }
+        // Give a new CLI time to settle; prolonged pressure must not starve the queue.
+        nextMemoryGrant = now + 15_000;
+      }
       pending.delete(job);
       if (job.grantOrder === undefined) {
         job.grantOrder = ++sequence;

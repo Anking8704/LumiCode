@@ -1,3 +1,5 @@
+import { useServerConfigs } from "../../state/entities";
+import { useWorkspaceEnvironments } from "../../state/workspace";
 import { T, useGT } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -38,10 +40,27 @@ export function SettingsAboutRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <AppSettingsSection />
+        <ConnectedServers/>
         {androidUpdater ? <AndroidUpdateSection updater={androidUpdater} /> : null}
       </ScrollView>
     </SettingsScreen>
   );
+}
+
+function ConnectedServers(){
+  const gt=useGT();
+  const configs=useServerConfigs();
+  const hosts=useWorkspaceEnvironments().filter(e=>e.isEnabled && e.connectionState==="connected");
+  if(!hosts.length)return null;
+  return <SettingsSection title={gt`Connected computers`}>{hosts.map(host=>{
+    const server=configs.get(host.environmentId)?.environment;
+    const caps=server?.capabilities;
+    const features=[caps?.attachmentUploads && gt`Attachments`,caps?.questionAttachments && gt`Question attachments`,caps?.pullRequests && gt`Pull requests`,caps?.issues && gt`Issues`,caps?.sideChats && gt`Side chats`,caps?.connectionProbe && gt`Connection diagnostics`,caps?.accessTokenRenewal && gt`Automatic renewal`].filter(Boolean);
+    return <View key={host.environmentId} className="gap-1 p-4">
+      <Text className="font-t3-medium text-base text-foreground">{host.environmentLabel} · {server?.serverVersion ?? gt`Connecting…`}</Text>
+      <Text className="text-sm text-foreground-muted">{features.join(" · ") || gt`No capabilities reported`}</Text>
+    </View>
+  })}</SettingsSection>
 }
 
 function AppSettingsSection() {
@@ -120,7 +139,7 @@ function AppSettingsSection() {
         weight="regular"
       />
       <Text className="flex-1 text-lg text-foreground">
-        <T>Version</T>
+        <T>Mobile version</T>
       </Text>
       <View className="items-end">
         <Text className="text-lg text-foreground-muted">{versionLabel}</Text>

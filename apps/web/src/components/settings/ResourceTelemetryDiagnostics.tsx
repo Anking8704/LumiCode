@@ -30,7 +30,9 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { MemoryDashboard } from "../sidebar/SidebarHostPressureWarning";
 import { useContext, useRef, useState, type ReactNode } from "react";
 import {
   isAtomCommandInterrupted,
@@ -68,6 +70,7 @@ import {
   visibleResourceTelemetryProcesses,
 } from "./ResourceTelemetryDiagnostics.logic";
 import { SettingsSection } from "./settingsLayout";
+import { AgentGuardrailsAndCleanupCard } from "./AgentGuardrailsAndCleanupCard";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const HISTORY_WINDOWS = [
@@ -900,6 +903,10 @@ function ResourceTelemetryDiagnosticsBody({
     HISTORY_WINDOWS.find((option) => option.windowMs === windowMs) ?? HISTORY_WINDOWS[1];
   const canMaintainEnvironment = useEnvironmentScope(environmentId, AuthEnvironmentMaintainScope);
   const telemetry = useResourceTelemetry(environmentId);
+  const connected = useAtomValue(environmentPresentations.presentationsAtom, (all) =>
+    !!environmentId && all.get(environmentId)?.connection.phase === "connected");
+  const pressure = useAtomValue(environmentHostPressureAtom, (all) =>
+    connected && environmentId ? all.get(environmentId) : undefined);
   const retryTelemetry = telemetry.retry;
   const history = useResourceTelemetryHistory(
     {
@@ -1052,6 +1059,23 @@ function ResourceTelemetryDiagnosticsBody({
 
   return (
     <>
+      <SettingsSection
+        title={gt`Memory`}
+        icon={<MemoryStickIcon className="size-4 text-muted-foreground" />}
+      >
+        <div className="p-4 sm:p-5">
+          <MemoryDashboard
+            expanded
+            environmentId={environmentId}
+            pressure={pressure}
+            snapshot={connected ? snapshot : null}
+            pending={telemetry.isPending}
+          />
+        </div>
+      </SettingsSection>
+      {environmentId && connected ? (
+        <AgentGuardrailsAndCleanupCard key={environmentId} environmentId={environmentId} />
+      ) : null}
       <SettingsSection
         title={gt`Resource monitor`}
         icon={<ActivityIcon className="size-4 text-muted-foreground" />}

@@ -1,21 +1,16 @@
 import type { CSSProperties } from "react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
-  type GlassMaterial,
   type HtmlPreviewWidth,
   type EffortDisplay,
   type EnvironmentIdentificationMode,
   MAX_APPEARANCE_CONTRAST,
-  MAX_GLASS_OPACITY,
-  MIN_WALLPAPER_SCALE,
-  MAX_WALLPAPER_SCALE,
   MAX_PANEL_ANIMATION_DURATION_MS,
   MIN_APPEARANCE_CONTRAST,
-  MIN_GLASS_OPACITY,
   MIN_PANEL_ANIMATION_DURATION_MS,
 } from "@t3tools/contracts/settings";
 import {
@@ -79,12 +74,6 @@ function environmentIdentificationOptions(
   ];
 }
 
-const GLASS_MATERIAL_LABELS: Record<GlassMaterial, string> = {
-  liquid: msg("Liquid Glass"),
-  lite: msg("Lite"),
-  solid: msg("Solid"),
-};
-
 const CHAT_WIDTH_LABELS: Record<ChatWidth, string | Msg> = {
   comfortable: msg("Comfortable"),
   wide: msg("Wide"),
@@ -101,6 +90,10 @@ const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
   label: msg({ context: "show effort as a word" })`Word`,
   bars: msg({ context: "show effort as bars" })`Bars`,
 };
+
+const ThemeStudioPanel = lazy(() =>
+  import("./ThemeStudioPanel").then(({ ThemeStudioPanel }) => ({ default: ThemeStudioPanel })),
+);
 
 export function AppearanceSettingsPanel() {
   const searchableSetting = useSearchableSetting();
@@ -143,16 +136,6 @@ export function AppearanceSettingsPanel() {
     : environmentStageVariant
       ? gt`Choose how Dev and Nightly environments are identified.`
       : gt`Show Dev or Nightly artwork in the sidebar header.`;
-  const isSolid = settings.glassMaterial === "solid";
-  const effectiveGlassOpacity = isSolid ? MAX_GLASS_OPACITY : settings.glassOpacity;
-  const zoomRatio =
-    (settings.wallpaperScale - MIN_WALLPAPER_SCALE) / (MAX_WALLPAPER_SCALE - MIN_WALLPAPER_SCALE);
-  const glassOpacityRatio =
-    (effectiveGlassOpacity - MIN_GLASS_OPACITY) / (MAX_GLASS_OPACITY - MIN_GLASS_OPACITY);
-  const glassOpacitySliderStyle = {
-    "--settings-slider-progress": `${glassOpacityRatio * 100}%`,
-    "--settings-slider-fill-offset": `${0.5 - glassOpacityRatio}rem`,
-  } as CSSProperties;
   const appearanceContrastRatio =
     (settings.appearanceContrast - MIN_APPEARANCE_CONTRAST) /
     (MAX_APPEARANCE_CONTRAST - MIN_APPEARANCE_CONTRAST);
@@ -188,10 +171,14 @@ export function AppearanceSettingsPanel() {
         </div>
       </SettingsSection>
 
+      <Suspense fallback={null}>
+        <ThemeStudioPanel />
+      </Suspense>
+
       <SettingsSection
         id="appearance-interface"
         title={gt`Interface`}
-        description={gt`Adjust layout width and window translucency. Extra visual tweaks are under Advanced.`}
+        description={gt`Adjust layout width and advanced display settings.`}
       >
         <SettingsRow
           {...searchableSetting("chat-width")}
@@ -226,48 +213,9 @@ export function AppearanceSettingsPanel() {
           }
         />
 
-        <SettingsRow
-          {...searchableSetting("glass-material")}
-          description={gt`Liquid Glass adds reflections and blur. Lite reduces blur. Solid removes transparency.`}
-          resetAction={
-            settings.glassMaterial !== DEFAULT_UNIFIED_SETTINGS.glassMaterial ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset glass material to default`}
-                onClick={() =>
-                  updateSettings({ glassMaterial: DEFAULT_UNIFIED_SETTINGS.glassMaterial })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.glassMaterial}
-                onValueChange={(value) => {
-                  if (value === "liquid" || value === "lite" || value === "solid") {
-                    updateSettings({ glassMaterial: value });
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Glass material`}>
-                  <SelectValue>{m(GLASS_MATERIAL_LABELS[settings.glassMaterial])}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="liquid">{m(GLASS_MATERIAL_LABELS.liquid)}</SelectItem>
-                  <SelectItem value="lite">{m(GLASS_MATERIAL_LABELS.lite)}</SelectItem>
-                  <SelectItem value="solid">{m(GLASS_MATERIAL_LABELS.solid)}</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
-
         <AdvancedSettings
           targetIds={[
             searchableSetting("setting-appearance-contrast").id,
-            searchableSetting("setting-glass-opacity").id,
-            searchableSetting("wallpaper-position").id,
-            searchableSetting("setting-wallpaper-scale").id,
             searchableSetting("html-preview-width").id,
             searchableSetting("thread-details-items").id,
             searchableSetting("sidebar-row-layout").id,
@@ -326,139 +274,6 @@ export function AppearanceSettingsPanel() {
             }
           />
 
-          <SettingsRow
-            {...searchableSetting("setting-glass-opacity")}
-            description={
-              isSolid
-                ? gt`Choose Liquid Glass or Lite to adjust opacity.`
-                : gt`Higher values make menus, dialogs, and the composer more solid.`
-            }
-            resetAction={
-              !isSolid && settings.glassOpacity !== DEFAULT_UNIFIED_SETTINGS.glassOpacity ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset glass opacity to default`}
-                  onClick={() =>
-                    updateSettings({ glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <div className="flex w-full items-center gap-3 sm:w-52">
-                <output
-                  className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
-                  htmlFor="glass-opacity"
-                >
-                  {effectiveGlassOpacity}%
-                </output>
-                <input
-                  aria-label={gt`Glass opacity`}
-                  className="settings-slider min-w-0 flex-1 disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={isSolid}
-                  id="glass-opacity"
-                  max={MAX_GLASS_OPACITY}
-                  min={MIN_GLASS_OPACITY}
-                  onChange={(event) => {
-                    const glassOpacity = Number(event.currentTarget.value);
-                    if (
-                      Number.isInteger(glassOpacity) &&
-                      glassOpacity >= MIN_GLASS_OPACITY &&
-                      glassOpacity <= MAX_GLASS_OPACITY
-                    ) {
-                      updateSettings({ glassOpacity });
-                    }
-                  }}
-                  step={5}
-                  style={glassOpacitySliderStyle}
-                  type="range"
-                  value={effectiveGlassOpacity}
-                />
-              </div>
-            }
-          />
-
-          <SettingsRow
-            {...searchableSetting("wallpaper-position")}
-            resetAction={
-              settings.wallpaperPosition !== DEFAULT_UNIFIED_SETTINGS.wallpaperPosition ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset wallpaper position`}
-                  onClick={() =>
-                    updateSettings({
-                      wallpaperPosition: DEFAULT_UNIFIED_SETTINGS.wallpaperPosition,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <div
-                role="group"
-                aria-label={gt`Wallpaper position`}
-                className="flex w-full rounded-lg bg-muted p-0.5 sm:w-52"
-              >
-                {(
-                  [
-                    ["left", gt`Left`],
-                    ["center", gt`Center`],
-                    ["right", gt`Right`],
-                  ] as const
-                ).map(([position, label]) => (
-                  <button
-                    key={position}
-                    type="button"
-                    aria-pressed={settings.wallpaperPosition === position}
-                    onClick={() => updateSettings({ wallpaperPosition: position })}
-                    className="min-h-7 flex-1 rounded-md px-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            }
-          />
-          <SettingsRow
-            {...searchableSetting("setting-wallpaper-scale")}
-            resetAction={
-              settings.wallpaperScale !== DEFAULT_UNIFIED_SETTINGS.wallpaperScale ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset wallpaper zoom`}
-                  onClick={() =>
-                    updateSettings({ wallpaperScale: DEFAULT_UNIFIED_SETTINGS.wallpaperScale })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <div className="flex w-full items-center gap-3 sm:w-52">
-                <output
-                  className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
-                  htmlFor="wallpaper-scale"
-                >
-                  {settings.wallpaperScale}%
-                </output>
-                <input
-                  aria-label={gt`Wallpaper zoom`}
-                  aria-valuetext={`${settings.wallpaperScale}%`}
-                  id="wallpaper-scale"
-                  type="range"
-                  min={MIN_WALLPAPER_SCALE}
-                  max={MAX_WALLPAPER_SCALE}
-                  className="settings-slider min-w-0 flex-1"
-                  value={settings.wallpaperScale}
-                  style={
-                    {
-                      "--settings-slider-progress": `${zoomRatio * 100}%`,
-                      "--settings-slider-fill-offset": `${0.5 - zoomRatio}rem`,
-                    } as CSSProperties
-                  }
-                  onChange={(event) =>
-                    updateSettings({ wallpaperScale: event.currentTarget.valueAsNumber })
-                  }
-                />
-              </div>
-            }
-          />
           <SettingsRow
             {...searchableSetting("html-preview-width")}
             description={gt`Let HTML previews in a chat grow wider than its messages, which stay centered.`}

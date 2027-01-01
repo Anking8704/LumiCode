@@ -87,6 +87,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import {dropBoxRouteAtom,voiceShortcutAtom} from "../sharing/dropBox";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import {
   ComposerAttachmentStrip,
@@ -566,6 +567,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       { onDismiss: dismiss },
     );
   };
+  const voiceShortcut=useAtomValue(voiceShortcutAtom);
+  useFocusEffect(()=>{
+    if(!props.isDraft || !voiceShortcut || props.hidden || !appAtomRegistry.get(voiceShortcutAtom))return;
+    appAtomRegistry.set(voiceShortcutAtom,false);
+    if(voiceInput.isAvailable)startVoiceInput();
+    else navigation.navigate("SettingsVoice");
+  });
   const isEditorLocked = composerLocked || voiceInput.freezesEditor;
   const isSubmissionLocked = composerLocked || voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(
@@ -932,6 +940,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   triggerKind={composerMenu.trigger.kind}
                   isLoading={composerMenu.isLoading}
                   error={composerMenu.error}
+                  retrySearch={composerMenu.retrySearch}
+                  pathNotice={composerMenu.pathNotice}
                   onSelect={async (item) => {
                     if (
                       !showDictationLevel &&
@@ -1032,6 +1042,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           >
             <View className="flex-row items-end">
               <ComposerAttachmentButton
+                onDropBox={()=>appAtomRegistry.set(dropBoxRouteAtom,{mode:"draft",draft:{environmentId:props.environmentId,threadId:props.isDraft?"":props.selectedThread.id,text:draftMessage,attachments:draftAttachments}})}
                 size={usesLargeControls ? "large" : "regular"}
                 disabled={isEditorLocked}
                 supportsFiles={

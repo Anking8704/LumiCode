@@ -3,7 +3,9 @@ import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
   RunId,
+  ServerSettings,
 } from "@t3tools/contracts";
+import type { ComputeBudget } from "../resourceTelemetry/ComputeGuard.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
@@ -29,6 +31,30 @@ export const isSlashCommandMessage = (message: {
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
 export const withInlineContext = (context: string, userText: string): string =>
   context === "" ? userText : `${context}\n\nUser message:\n${userText}`;
+
+export function runtimeGuardrailsInstructions(
+  message: Pick<OrchestrationV2ConversationMessage, "role" | "text">,
+  settings: Pick<ServerSettings, "enforceResourceGuard" | "enforcePostTaskCleanup">,
+  budget?: ComputeBudget,
+): string {
+  if (message.role !== "user" || isSlashCommandMessage(message)) return "";
+  const rules: string[] = [];
+  if (settings.enforceResourceGuard) {
+    const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(2);
+    rules.push(
+      budget
+        ? `Host now: ${gib(budget.availableMemoryBytes)} of ${gib(budget.totalMemoryBytes)} GiB RAM available, Commit ${budget.commitUsedPercent === null ? "unknown" : budget.commitUsedPercent + "%"}, memory ${budget.pressure.memory}, CPU ${budget.pressure.cpu}. ${budget.verdict}: max ${budget.recommendedMaxWorkers} worker(s), Node heap ${budget.recommendedNodeHeapMb} MB each.`
+        : "Host snapshot unavailable. Check locally before starting work.",
+      "Before tests, type checks, builds, packaging, Gradle/Cargo/CMake, headless browsers (Playwright/Chromium) or heavy scripts, you MUST call lumi_host_resources_check or check live free RAM, CPU, Commit and foreground games/full-screen or heavy apps. Always respect current worker and memory caps. Under elevated/severe pressure, low RAM or heavy foreground activity NEVER start parallel jobs. Use one worker, cap threads and heap, or pause and ask. For defer_and_ask, pause and ask first.",
+    );
+  }
+  if (settings.enforcePostTaskCleanup) {
+    rules.push(
+      "Before delivering development, test, build or release work, you MUST check cleanup. Remove only this task's scratch scripts, test leftovers, .tmp/.part downloads and empty temp folders. Preview lumi_cleanup_artifacts({dryRun:true}) within task scope. Only when authorized and verified safe, remove stale installers (keep the latest 1–2 valid versions) and inactive, unreferenced managed tools. Never delete source, .git, keys, keystores, DPAPI data, certificates, user settings, databases, the latest valid package or files in use. Report removed packages/tools and MB freed.",
+    );
+  }
+  return rules.length ? ["## LumiCode mandatory runtime rules", ...rules].join("\n") : "";
+}
 
 export function subagentRosterInstructions(
   message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "context">,

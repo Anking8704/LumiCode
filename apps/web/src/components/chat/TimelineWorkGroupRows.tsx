@@ -8,6 +8,9 @@ import {
   workEntriesViewedImagePaths,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { fileDisplayName } from "@t3tools/shared/path";
+import { useQuietThreadVisibleTurnItems } from "../../state/entities";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
@@ -20,7 +23,7 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { ChevronDownIcon, ChevronRightIcon, Minimize2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, Clock3Icon, Minimize2Icon, MinusIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -64,7 +67,8 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
-import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { collapsedGroupEntries, formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { phaseKind, summarizeTimelinePhases, type TimelinePhase } from "./timelinePhaseSummary";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
@@ -344,7 +348,7 @@ function ExpandedWorkGroupEntries({
             maxHeight: `calc(min(18rem, 50dvh) + ${expandedContentHeight}px + var(${workGroupOverflowAllowanceVar}, 0px))`,
           }}
           className={cn(
-            "scrollbar-gutter-stable scroll-py-6 overflow-x-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+            "scrollbar-gutter-stable scroll-py-6 overflow-x-hidden rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 motion-safe:animate-in motion-safe:fade-in-50 motion-safe:duration-150",
             getVirtualizedScrollFadeClassName(fades),
           )}
         />
@@ -670,6 +674,86 @@ function LiveActivityContent({
   );
 }
 
+function PhaseCapsule({ phase }: { phase: TimelinePhase }) {
+  const gt = useGT();
+  const labels = {
+    read: gt`Search & read`,
+    edit: gt`Edit code`,
+    verify: gt`Run checks`,
+    web: gt`Browse web`,
+    agent: gt`Subagents`,
+    other: gt`Other actions`,
+  };
+  const status = phase.failed ? gt`Tool call failed` : phase.running ? gt`Running` : phase.stopped ? gt`Stopped` : gt`Completed`;
+  return (
+    <span
+      title={status}
+      className={cn(
+        "inline-flex min-h-5 min-w-0 items-center gap-1 rounded-full bg-foreground/5 px-2 text-xs font-medium text-secondary-label",
+        phase.running && "bg-primary/10 text-foreground",
+        phase.failed && "bg-destructive/10 text-destructive",
+      )}
+    >
+      {phase.running ? (
+        <span
+          ref={observeVisibleAnimation}
+          aria-hidden
+          className="lumi-phase-pulse me-0.5 size-1.5 shrink-0 rounded-full bg-primary"
+        />
+      ) : null}
+      {phase.failed ? <XIcon aria-hidden className="size-3 shrink-0" /> : !phase.running ? (
+        phase.stopped ? <MinusIcon aria-hidden className="size-3 shrink-0" /> : <CheckIcon aria-hidden className="size-3 shrink-0" />
+      ) : null}
+      <span className="truncate">{labels[phase.kind]}</span>
+      {phase.count > 1 ? <span className="tabular-nums opacity-80">{phase.count}</span> : null}
+    </span>
+  );
+}
+
+function PhaseStrip({
+  summary,
+  expanded,
+}: {
+  summary: ReturnType<typeof summarizeTimelinePhases>;
+  expanded: boolean;
+}) {
+  const m = useMessages();
+  const { phases, files, startedAt, durationMs } = summary;
+  const live = phases.some((phase) => phase.running);
+  return (
+    <span className="flex max-w-full min-w-0 flex-auto flex-wrap items-center gap-1 py-0.5">
+      <ChevronRightIcon
+        aria-hidden
+        className={cn("size-3.5 shrink-0 text-icon-muted motion-safe:transition-transform", expanded && "rotate-90")}
+      />
+      {phases.map((phase) => <PhaseCapsule key={phase.kind} phase={phase} />)}
+      {(live && startedAt) || durationMs !== null ? (
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 text-xs text-muted-foreground tabular-nums">
+          <Clock3Icon aria-hidden className="size-3" />
+          {live && startedAt ? <WorkingTimer createdAt={startedAt} /> : formatDuration(durationMs ?? 0, m)}
+        </span>
+      ) : null}
+      {files.length ? (
+        <span className="flex min-w-0 max-w-full items-center gap-1 text-xs text-secondary-label">
+          {files.slice(0, 3).map((path) => (
+            <span
+              key={path}
+              title={path}
+              dir="auto"
+              className="max-w-32 min-w-0 truncate rounded-md bg-background/55 px-1.5 py-0.5 font-mono ring-1 ring-border/60 ring-inset"
+            >
+              {fileDisplayName(path)}
+            </span>
+          ))}
+          {files.length > 3 ? (
+            <span className="shrink-0 px-1 tabular-nums" title={files.slice(3).join("\n")}>+{files.length - 3}</span>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function LiveWorkEntryTimelineRow({
   row,
 }: {
@@ -698,13 +782,19 @@ export function LiveWorkEntryTimelineRow({
       ? liveThoughtLine(sliceThoughtPreviewSource(row.thought.detail ?? ""))
       : "";
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+  const summary = summarizeTimelinePhases(
+    row.groupedEntries,
+    ctx.workspaceRoot,
+    row.active ? row.entry.id : undefined,
+  );
+  const showPhases = summary.phases.length > 0;
 
   return (
     <button
       type="button"
       className={cn(
         "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-        thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
+        thoughtLine || showPhases ? "flex-col items-start" : "min-h-6 items-center",
       )}
       aria-label={
         failed
@@ -740,6 +830,7 @@ export function LiveWorkEntryTimelineRow({
           wrapLabel
         />
       ) : null}
+      {showPhases ? <PhaseStrip summary={summary} expanded={row.expanded} /> : null}
       <LiveActivityRow
         label={
           thoughtIsStatus ? (
@@ -782,12 +873,20 @@ export function WorkGroupToggleTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
+  const items = useQuietThreadVisibleTurnItems(ctx.threadRef);
+  const entries = collapsedGroupEntries(row, items);
+  const summary = summarizeTimelinePhases(entries, ctx.workspaceRoot);
+  const failed = row.hasFailure || summary.phases.some((phase) => phase.failed);
+  const phases = summary.phases.length || row.summaryKind === "reasoning"
+    ? summary.phases
+    : [{ kind: phaseKind(row.summaryKind), count: row.hiddenCount, running: false, stopped: false, failed }];
   return (
     <WorkGroupHeader
       label={row.summary}
+      summary={{ ...summary, phases }}
       iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
       toolIcon={row.toolIcon ?? serverIcon}
-      failed={row.hasFailure}
+      failed={failed}
       expanded={row.expanded}
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}
@@ -798,6 +897,7 @@ export function WorkGroupToggleTimelineRow({
 
 function WorkGroupHeader(props: {
   label: string;
+  summary: ReturnType<typeof summarizeTimelinePhases>;
   iconName: WorkEntryIconName;
   toolIcon?: ToolActivityIcon | undefined;
   failed?: boolean | undefined;
@@ -811,16 +911,27 @@ function WorkGroupHeader(props: {
     <WorkLogButton
       aria-label={props.failed ? gt`${{ label: props.label }}, tool call failed` : props.label}
       aria-expanded={props.expanded}
+      title={props.label}
       onClick={props.onToggle}
       icon={
         <ToolActivityIconView
           icon={props.toolIcon}
           fallbackName={props.iconName}
-          className="size-4 shrink-0 stroke-2 text-icon-muted"
-          muted
+          className={cn("size-4 shrink-0 stroke-2", props.failed ? failedToolIconClassName : "text-icon-muted")}
+          muted={!props.failed}
         />
       }
-      label={<span className="block truncate">{props.label}</span>}
+      wrapLabel={props.summary.phases.length > 0}
+      label={
+        props.summary.phases.length > 0 ? (
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+            <PhaseStrip summary={props.summary} expanded={props.expanded} />
+            {props.summary.files.length === 0 ? (
+              <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground">{props.label}</span>
+            ) : null}
+          </span>
+        ) : <span className="block truncate">{props.label}</span>
+      }
       trailing={
         <TimelineRowTimestamp createdAt={props.createdAt} timestampFormat={props.timestampFormat} />
       }

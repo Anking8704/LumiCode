@@ -54,6 +54,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import {
   EnvironmentId,
+  ForwardCompatibleArray,
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
@@ -131,6 +132,14 @@ import {
   WorkspaceTaskFolderResult,
 } from "./workspaceFolders.ts";
 import {
+  AgentSessionBrowseInput,
+  AgentSessionBrowseResult,
+  AgentSessionPreviewInput,
+  AgentSessionPreviewResult,
+  AgentSessionInspectPathInput,
+  AgentSessionInspectPathResult,
+  AgentSessionImportSelectedInput,
+  AgentSessionImportSelectedResult,
   AgentSessionImportInput,
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
@@ -139,6 +148,8 @@ import {
   AgentSessionScanResult,
   AgentSessionScanError,
 } from "./agentSessions.ts";
+import { DROP_BOX_METHODS, DropBoxRpcs } from "./dropBox.ts";
+import { ArtifactCleanupError, ArtifactCleanupInput, ArtifactCleanupResult } from "./artifactCleanup.ts";
 import {
   AssetAccessError,
   AssetCreateUrlInput,
@@ -201,6 +212,7 @@ import {
 } from "./review.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
 import { OrchestrationSearchThreadsError } from "./threadSearch.ts";
+import { ThreadHistorySearchInput, ThreadHistorySearchResult } from "./threadFullTextSearch.ts";
 import {
   ProviderMcpSignInCompleteInput,
   ProviderMcpSignInCompleteResult,
@@ -474,6 +486,7 @@ import {
   WorkflowRunsSubscribeInput,
 } from "./workflow.ts";
 import {
+  ScheduledTask,
   ScheduledTaskDeleteInput,
   ScheduledTaskDeleteResult,
   ScheduledTaskError,
@@ -554,8 +567,14 @@ export const WS_METHODS = {
   workspaceLayoutCommands: "workspace.layoutCommands",
   workspaceApproveLayoutCommands: "workspace.approveLayoutCommands",
   filesystemGetMetadata: "filesystem.getMetadata",
+  threadsFullTextSearch: "threads.fullTextSearch",
+  agentSessionsBrowse: "agentSessions.browse",
+  agentSessionsPreview: "agentSessions.preview",
+  agentSessionsInspectPath: "agentSessions.inspectPath",
+  agentSessionsImportSelected: "agentSessions.importSelected",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  ...DROP_BOX_METHODS,
   assetsCreateUrl: "assets.createUrl",
   assetsPersistChatAttachments: "assets.persistChatAttachments",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
@@ -650,6 +669,7 @@ export const WS_METHODS = {
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
   serverRunStorageCleanup: "server.runStorageCleanup",
+  serverCleanupArtifacts: "server.cleanupArtifacts",
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
@@ -716,6 +736,7 @@ export const WS_METHODS = {
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
+  scheduledTasksRunHistory: "scheduledTasks.runHistory",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
@@ -1028,6 +1049,11 @@ const WsToolsAgentMcpServersRpc = Rpc.make(WS_METHODS.toolsAgentMcpServers, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsServerCleanupArtifactsRpc = Rpc.make(WS_METHODS.serverCleanupArtifacts, {
+  payload: ArtifactCleanupInput,
+  success: ArtifactCleanupResult,
+  error: Schema.Union([ArtifactCleanupError, EnvironmentAuthorizationError]),
+});
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
   payload: Schema.Struct({}),
   success: StorageCleanupReport,
@@ -1948,6 +1974,35 @@ const WsWorkspaceApproveLayoutCommandsRpc = Rpc.make(WS_METHODS.workspaceApprove
   error: Schema.Union([TaskFolderError, EnvironmentAuthorizationError]),
 });
 
+const WsAgentSessionsBrowseRpc = Rpc.make(WS_METHODS.agentSessionsBrowse, {
+  payload: AgentSessionBrowseInput,
+  success: AgentSessionBrowseResult,
+  error: Schema.Union([AgentSessionScanError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentSessionsPreviewRpc = Rpc.make(WS_METHODS.agentSessionsPreview, {
+  payload: AgentSessionPreviewInput,
+  success: AgentSessionPreviewResult,
+  error: Schema.Union([AgentSessionScanError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentSessionsInspectPathRpc = Rpc.make(WS_METHODS.agentSessionsInspectPath, {
+  payload: AgentSessionInspectPathInput,
+  success: AgentSessionInspectPathResult,
+  error: Schema.Union([AgentSessionScanError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentSessionsImportSelectedRpc = Rpc.make(WS_METHODS.agentSessionsImportSelected, {
+  payload: AgentSessionImportSelectedInput,
+  success: AgentSessionImportSelectedResult,
+  error: Schema.Union([
+    AgentSessionImportProjectChangedError,
+    AgentSessionImportProjectNotFoundError,
+    AgentSessionScanError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
 const WsAgentSessionsScanRpc = Rpc.make(WS_METHODS.agentSessionsScan, {
   payload: AgentSessionScanInput,
   success: AgentSessionScanResult,
@@ -2395,6 +2450,12 @@ const WsOrchestrationV2SearchThreadStreamRpc = Rpc.make(
   },
 );
 
+const WsThreadsFullTextSearchRpc = Rpc.make(WS_METHODS.threadsFullTextSearch, {
+  payload: ThreadHistorySearchInput,
+  success: ThreadHistorySearchResult,
+  error: Schema.Union([OrchestrationSearchThreadsError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SearchThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThreads, {
   payload: OrchestrationV2SearchThreadsInput,
   success: OrchestrationV2SearchThreadsResult,
@@ -2654,9 +2715,35 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+export const ScheduledTaskWithTiming = Schema.Struct({
+  ...ScheduledTask.fields,
+  lastRunCompletedAt: Schema.optionalKey(IsoDateTime),
+});
+export type ScheduledTaskWithTiming = typeof ScheduledTaskWithTiming.Type;
+
+export const ScheduledTaskRunRecord = Schema.Struct({
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  threadId: Schema.NullOr(ThreadId),
+  status: Schema.Literals(["queued", "running", "succeeded", "failed", "unknown"]),
+  trigger: Schema.Literals(["scheduled", "manual", "webhook", "unknown"]),
+  summary: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type ScheduledTaskRunRecord = typeof ScheduledTaskRunRecord.Type;
+
+const WsScheduledTasksRunHistoryRpc = Rpc.make(WS_METHODS.scheduledTasksRunHistory, {
+  payload: Schema.Struct({ ...ScheduledTaskRunNowInput.fields }),
+  success: Schema.Struct({ runs: Schema.Array(ScheduledTaskRunRecord) }),
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
-  success: ScheduledTaskListResult,
+  success: Schema.Struct({
+    ...ScheduledTaskListResult.fields,
+    tasks: ForwardCompatibleArray(ScheduledTaskWithTiming),
+  }),
   error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
   stream: true,
 });
@@ -2811,6 +2898,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
   WsServerRunStorageCleanupRpc,
+  WsServerCleanupArtifactsRpc,
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
@@ -2875,6 +2963,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,
   WsScheduledTasksRunNowRpc,
+  WsScheduledTasksRunHistoryRpc,
   WsScheduledTasksRotateWebhookTokenRpc,
   WsSecretsAnswerRequestRpc,
   WsAgentFeedbackAnswerRequestRpc,
@@ -2952,6 +3041,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkspaceLayoutCommandsRpc,
   WsWorkspaceApproveLayoutCommandsRpc,
   WsFilesystemGetMetadataRpc,
+  WsAgentSessionsBrowseRpc,
+  WsAgentSessionsPreviewRpc,
+  WsAgentSessionsInspectPathRpc,
+  WsAgentSessionsImportSelectedRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
   WsAssetsCreateUrlRpc,
@@ -3020,6 +3113,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceDetailRpc,
   WsDeviceActionRpc,
   WsSubscribeDeviceStateRpc,
+  ...DropBoxRpcs,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
@@ -3033,6 +3127,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2SearchThreadsRpc,
+  WsThreadsFullTextSearchRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,

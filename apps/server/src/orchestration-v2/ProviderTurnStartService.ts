@@ -8,6 +8,7 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
@@ -56,6 +57,8 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
+import { turnResourceBudget } from "../resourceTelemetry/ComputeGuard.ts";
 import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
@@ -89,6 +92,7 @@ import {
   isSlashCommandMessage,
   scheduledResponseContext,
   subagentRosterInstructions,
+  runtimeGuardrailsInstructions,
   userRulesInstructions,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
@@ -498,6 +502,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1939,6 +1944,13 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      // A native resume carries no prompt. Adding text would turn it into a new request.
+      const guardSettings =
+        slashCommand || (manualResume && unsentResumeMessage === undefined)
+          ? undefined
+          : yield* serverSettings.getSettings.pipe(
+              Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+            );
       const turnContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -1954,6 +1966,15 @@ export const layer: Layer.Layer<
         scheduledContext,
         userRulesInstructions(providerMessage),
         subagentRosterInstructions(providerMessage),
+        guardSettings
+          ? runtimeGuardrailsInstructions(
+              providerMessage,
+              guardSettings,
+              guardSettings.enforceResourceGuard && host
+                ? yield* turnResourceBudget(host)
+                : undefined,
+            )
+          : "",
       ]
         .filter((part) => part !== "")
         .join("\n\n");

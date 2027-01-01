@@ -4,7 +4,7 @@ import type { FileReadExcerpt } from "@t3tools/client-runtime/work-log/item-deta
 import { startTransition, useState } from "react";
 
 import { useRenderedAppearance } from "../../hooks/useTheme";
-import { useDiffThemeName } from "../../lib/diffRendering";
+import { useCodeThemeName } from "../../lib/codeTheme";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 
 export const FILE_READ_HIGHLIGHT_CHUNK_SIZE = 24;
@@ -18,7 +18,7 @@ interface FileReadHighlight {
 }
 
 export function useFileReadHighlighting(excerpt: FileReadExcerpt) {
-  const theme = useDiffThemeName(useRenderedAppearance());
+  const theme = useCodeThemeName(useRenderedAppearance());
   const [highlight, setHighlight] = useState<FileReadHighlight>();
 
   function attachViewport(root: HTMLDivElement | null) {

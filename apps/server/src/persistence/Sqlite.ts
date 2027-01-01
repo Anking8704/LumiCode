@@ -22,8 +22,6 @@ import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
-const SQLITE_CACHE_SIZE_KIB = 65_536;
-const SQLITE_MMAP_SIZE_BYTES = 512 * 1024 * 1024;
 
 export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
   "t3/persistence/Sqlite/SqliteClientLayer",
@@ -104,9 +102,11 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
         yield* migrate;
       }
       yield* sql`PRAGMA temp_store = MEMORY;`;
-      yield* sql.unsafe(`PRAGMA cache_size = -${SQLITE_CACHE_SIZE_KIB};`);
+      yield* sql.unsafe(`PRAGMA cache_size = -${NodeSqliteClient.SQLITE_WRITER_CACHE_KIB};`);
       // Memory-mapped reads skip double-buffered syscalls; SQLite caps mmap to the actual file size.
-      yield* sql.unsafe(`PRAGMA mmap_size = ${SQLITE_MMAP_SIZE_BYTES};`).pipe(Effect.ignore);
+      yield* sql
+        .unsafe(`PRAGMA mmap_size = ${NodeSqliteClient.SQLITE_MMAP_BYTES};`)
+        .pipe(Effect.ignore);
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;

@@ -2,9 +2,12 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthStandardClientScopes,
   AuthAccessWriteScope,
+  clientRpcRequiredScopes,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -959,3 +962,152 @@ it.effect("requires provider management to send /logout through chat", () =>
     ]);
   }).pipe(Effect.scoped),
 );
+
+describe("artifact cleanup dynamic authorization", () => {
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RPC_REQUIRED_SCOPES,
+        typeof WS_METHODS.serverCleanupArtifacts
+      > => tag !== WS_METHODS.serverCleanupArtifacts,
+    ),
+  );
+  const sampleId = "a".repeat(64);
+  const emptyResult = {
+    dryRun: true,
+    keepLatestCount: 1,
+    scannedItems: 0,
+    deletedItems: 0,
+    skippedItems: 0,
+    reclaimableBytes: 0,
+    reclaimedBytes: 0,
+    candidates: [],
+    deleted: [],
+    skipped: [],
+  };
+
+  it("maps cleanup scopes dynamically by dryRun and categories, conservatively when omitted", () => {
+    expect(new Set(clientRpcRequiredScopes(WS_METHODS.serverCleanupArtifacts, undefined))).toEqual(
+      new Set([
+        AuthFilesystemReadScope,
+        AuthFilesystemWriteScope,
+        AuthProvidersManageScope,
+        AuthEnvironmentMaintainScope,
+      ]),
+    );
+    expect(
+      new Set(
+        clientRpcRequiredScopes(WS_METHODS.serverCleanupArtifacts, {
+          dryRun: true,
+          categories: ["oldReleasePackages"],
+        }),
+      ),
+    ).toEqual(new Set([AuthFilesystemReadScope]));
+    expect(
+      new Set(
+        clientRpcRequiredScopes(WS_METHODS.serverCleanupArtifacts, {
+          dryRun: false,
+          categories: ["oldReleasePackages"],
+          selectedIds: [sampleId],
+        }),
+      ),
+    ).toEqual(new Set([AuthFilesystemReadScope, AuthFilesystemWriteScope]));
+    expect(
+      new Set(
+        clientRpcRequiredScopes(WS_METHODS.serverCleanupArtifacts, {
+          dryRun: false,
+          categories: ["unusedManagedTools"],
+          selectedIds: [sampleId],
+        }),
+      ),
+    ).toEqual(new Set([AuthProvidersManageScope, AuthEnvironmentMaintainScope]));
+    expect(
+      new Set(
+        clientRpcRequiredScopes(WS_METHODS.serverCleanupArtifacts, {
+          dryRun: false,
+          selectedIds: [sampleId],
+        }),
+      ),
+    ).toEqual(
+      new Set([
+        AuthFilesystemReadScope,
+        AuthFilesystemWriteScope,
+        AuthProvidersManageScope,
+        AuthEnvironmentMaintainScope,
+      ]),
+    );
+  });
+
+  it.effect(
+    "blocks settings-write-only sessions from previewing or deleting workspace releases and managed tools while allowing standard sessions",
+    () =>
+      Effect.gen(function* () {
+        let handled = 0;
+        const handler = group.toLayerHandler(WS_METHODS.serverCleanupArtifacts, (input) =>
+          Effect.sync(() => {
+            handled++;
+            return { ...emptyResult, dryRun: input.dryRun !== false };
+          }),
+        );
+
+        const settingsOnly = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+        );
+        expect(
+          yield* settingsOnly[WS_METHODS.serverCleanupArtifacts]({ dryRun: true }).pipe(
+            Effect.flip,
+          ),
+        ).toMatchObject({ requiredPermission: AuthFilesystemReadScope });
+        expect(
+          yield* settingsOnly[WS_METHODS.serverCleanupArtifacts]({
+            dryRun: false,
+            categories: ["oldReleasePackages"],
+            selectedIds: [sampleId],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthFilesystemReadScope });
+        expect(
+          yield* settingsOnly[WS_METHODS.serverCleanupArtifacts]({
+            dryRun: false,
+            categories: ["unusedManagedTools"],
+            selectedIds: [sampleId],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* settingsOnly[WS_METHODS.serverCleanupArtifacts]({
+            dryRun: false,
+            categories: ["tempBuildArtifacts"],
+            selectedIds: [sampleId],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthEnvironmentMaintainScope });
+        expect(handled).toBe(0);
+
+        const fsReaderOnly = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthFilesystemReadScope]))),
+        );
+        yield* fsReaderOnly[WS_METHODS.serverCleanupArtifacts]({
+          dryRun: true,
+          categories: ["oldReleasePackages"],
+        });
+        expect(
+          yield* fsReaderOnly[WS_METHODS.serverCleanupArtifacts]({
+            dryRun: false,
+            categories: ["oldReleasePackages"],
+            selectedIds: [sampleId],
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthFilesystemWriteScope });
+        expect(handled).toBe(1);
+
+        const standardClient = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handler, RpcAuthorization.layer(AuthStandardClientScopes))),
+        );
+        yield* standardClient[WS_METHODS.serverCleanupArtifacts]({ dryRun: true });
+        yield* standardClient[WS_METHODS.serverCleanupArtifacts]({
+          dryRun: false,
+          selectedIds: [sampleId],
+        });
+        expect(handled).toBe(3);
+      }).pipe(Effect.scoped),
+  );
+});

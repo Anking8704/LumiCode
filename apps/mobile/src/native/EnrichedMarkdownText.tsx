@@ -20,6 +20,7 @@ import {
   type SelectionCopyEvent,
   type TextSelectionMenuConfig,
 } from "react-native-enriched-markdown";
+import {resolveHighlightLanguage} from "../lib/highlightLanguage";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
@@ -216,12 +217,12 @@ function codeBlockElement(
       />
     ) : undefined;
   }
-  if (renderer.kind === "highlight" && markdownStyle.codeBlock) {
+  if ((renderer.kind === "highlight" || block.isComplete) && markdownStyle.codeBlock) {
     return (
       <HighlightedCodeBlock
         code={block.code}
         fence={block.language}
-        language={renderer.language}
+        language={renderer.kind==="highlight"?renderer.language:resolveHighlightLanguage({language:block.language})}
         complete={block.isComplete}
         scheme={scheme}
         textStyle={textStyle}

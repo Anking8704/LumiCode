@@ -14,6 +14,15 @@ const state = vi.hoisted(() => ({
   presentationsAtom: Symbol("presentationsAtom"),
   hostPressureAtom: Symbol("hostPressureAtom"),
 }));
+vi.mock("../../lib/resourceTelemetryState", () => ({
+  useResourceTelemetry: () => ({
+    data: {
+      processes: [],
+      memoryBreakdown: { main: 100, renderer: 150, agents: 300, server: 200, preview: 50, totalBytes: 800 },
+    },
+    isPending: false,
+  }),
+}));
 vi.mock("../../state/presentation", () => ({
   environmentPresentations: { presentationsAtom: state.presentationsAtom },
   environmentHostPressureAtom: state.hostPressureAtom,
@@ -81,6 +90,18 @@ const warning = (
 );
 
 describe("SidebarHostPressureWarning", () => {
+  it("keeps a calm meter available and reports an empty release without signaling tasks", async () => {
+    setup({ cups: { memorySnapshot: { totalMemoryBytes: 16 * 1024 ** 3, availableMemoryBytes: 4 * 1024 ** 3 } } });
+    await using screen = await render(<SidebarProvider>{warning}</SidebarProvider>);
+    await screen.getByRole("button", { name: /75% used/ }).click();
+    await expect.element(page.getByRole("meter", { name: "Physical memory" })).toBeVisible();
+    await expect.element(page.getByText("Model CLIs")).toBeVisible();
+    await expect.element(page.getByText("Preview pages")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Auto" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Release idle memory" }).click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("No idle items to release");
+  });
+
   it("names the strained machine on the icon and in the details", async () => {
     setup({ cups: { memory: "severe" }, nucbox: {} });
     await using screen = await render(<SidebarProvider>{warning}</SidebarProvider>);

@@ -3009,6 +3009,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__lumicode__lumi_thread_search",
   "mcp__lumicode__lumi_preview_list",
   "mcp__lumicode__lumi_environment_read",
+  "mcp__lumicode__lumi_host_resources_check",
   "mcp__lumicode__lumi_environment_links",
   "mcp__lumicode__lumi_mcp_servers_read",
   "mcp__lumicode__lumi_theme_read",

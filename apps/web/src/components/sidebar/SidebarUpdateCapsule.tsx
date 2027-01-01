@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useSyncExternalStore } from "react";
 
+import { subscribeWhileActive } from "~/lib/documentActivity";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -29,11 +31,18 @@ import {
 } from "./updateEverythingRun";
 
 function useNow(intervalMs: number | null): number {
+  const view = useOwnerWindow();
   const step = intervalMs ?? 60_000;
   const subscribe = (onChange: () => void) => {
     if (intervalMs === null) return () => {};
-    const timer = setInterval(onChange, intervalMs);
-    return () => clearInterval(timer);
+    return subscribeWhileActive(
+      view,
+      (notify) => {
+        const timer = view.setInterval(notify, intervalMs);
+        return () => view.clearInterval(timer);
+      },
+      onChange,
+    );
   };
   return useSyncExternalStore(subscribe, () => Math.floor(Date.now() / step) * step);
 }

@@ -28,6 +28,27 @@ const readDesktop = Schema.decodeEffect(
 );
 
 it.layer(NodeServices.layer)("LumiCode release manifests", (it) => {
+  it.effect("resolves artifact paths and release tags independently", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const releaseDir = yield* fs.makeTempDirectoryScoped();
+      const outputDir = path.join(releaseDir, "pages");
+      const data = new Uint8Array([1, 2]);
+      yield* fs.writeFile(path.join(releaseDir, "LumiCode-0.2.5-x64.exe"), data);
+      yield* fs.writeFile(path.join(releaseDir, "LumiCode-Mobile-0.3.0-arm64.apk"), data);
+      const input = { releaseDir, outputDir, desktopVersion:"0.2.5", mobileVersion:"0.3.0",versionCode:300, releaseNotes:"" };
+      yield* generateLumiCodeUpdateManifests(input);
+      const desktop = yield* readDesktop(yield* fs.readFileString(path.join(outputDir, "latest.yml")));
+      const mobile = JSON.parse(yield* fs.readFileString(path.join(outputDir, "mobile-latest.json")));
+      assert.equal(desktop.version,"0.2.5");
+      assert.match(desktop.path,/download\/v0.2.5\/LumiCode-0.2.5-x64.exe$/);
+      assert.equal(mobile.versionCode,300);
+      assert.match(mobile.url,/download\/v0.3.0\/LumiCode-Mobile-0.3.0-arm64.apk$/);
+      for(const override of [{mobileVersion:"../0.3.0"},{desktopVersion:""}]){
+        assert.equal((yield* Effect.flip(generateLumiCodeUpdateManifests({...input,...override})))._tag,"InvalidRelease");
+      }
+    })));
   it.effect("uses relative GitHub paths, absolute mirror links and the exact binary bytes", () =>
     Effect.scoped(
       Effect.gen(function* () {

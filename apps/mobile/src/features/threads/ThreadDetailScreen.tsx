@@ -9,6 +9,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { AppText } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -1728,6 +1729,7 @@ function ThreadDetailBody(
   };
 
   const feedProps = {
+    foldBackgroundUpdates:!AsyncResult.isSuccess(preferences)||preferences.value.foldBackgroundUpdates!==false,
     toolCallVisibility,
     windowsHost: props.serverConfig?.environment.platform.os === "windows",
     environmentId: props.environmentId,
@@ -2127,6 +2129,14 @@ function ThreadDetailBody(
                             keyboardShouldPersistTaps="handled"
                             nestedScrollEnabled
                           >
+                            {props.activePendingApprovals.length > 1 ? (
+                              <AppText
+                                className="pb-2 font-t3-medium text-sm text-foreground-muted"
+                                accessibilityLiveRegion="polite"
+                              >
+                                {gt`Pending approvals · ${{ count: props.activePendingApprovals.length }}`}
+                              </AppText>
+                            ) : null}
                             <PendingApprovalCard
                               environmentId={props.environmentId}
                               canOperateThread={props.canOperateThread}

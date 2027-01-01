@@ -124,7 +124,16 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up), including the
      thread details card when it opens as a popover and the composer suggestion menu. */
   --z-sheet: 46;
-  --glass-blur: 18px;
+  --lumi-glass-blur-scale: 1;
+  --lumi-wall-shade: radial-gradient(
+    ellipse 70% 75% at center,
+    transparent 28%,
+    light-dark(
+      rgb(4 10 24 / calc(var(--lumi-vignette, 0%) * 0.24)),
+      rgb(4 10 24 / calc(var(--lumi-vignette, 0%) * 0.8))
+    )
+  );
+  --glass-blur: calc(18px * var(--lumi-glass-blur-scale));
   --glass-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
   --glass-opacity: 80%;
   /* Themes can reveal the full backdrop. Keep text surfaces legible below the default. */
@@ -427,24 +436,50 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
-html[data-glass-material="lite"] {
-  --glass-blur: 5px;
+html[data-glass-material="lite"]:not([data-glass-opaque]) {
+  --glass-blur: calc(5px * var(--lumi-glass-blur-scale));
   --glass-saturation: 1.02;
 }
 
 html[data-glass-material="solid"],
 html[data-glass-opaque] {
   --glass-opacity: 100%;
+  --glass-surface-opacity: 100%;
   --glass-filter: none;
   --glass-blur: 0px;
   --glass-saturation: 1;
-}
+  --glass-sheen: none;
+  --glass-glint: transparent;
+  --glass-edge: transparent;
+  --glass-side: transparent;
 
-/* The banner also paints a masked seam, independent of the composer card. */
-html:is([data-glass-material="solid"], [data-glass-opaque]) [data-composer-banner-surface]::before,
-html[data-glass-material="solid"] [class*="backdrop-blur"] {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  /* Tailwind utilities, the masked banner seam and top-layer popups bypass --glass-filter. */
+  &,
+  & *,
+  &::before,
+  &::after,
+  & *::before,
+  & *::after,
+  & *::backdrop {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  & :is(.chat-markdown-codeblock, .diff-render-surface) {
+    background-color: var(--code-background) !important;
+  }
+
+  & .live-tool-shine {
+    animation: none;
+    background-image: none;
+    color: var(--contrast-secondary-label);
+  }
+
+  & :is(.live-activity-focus, .live-activity-focus-counter) {
+    animation: none;
+    will-change: auto;
+    display: none;
+  }
 }
 
 /* Popups can host smaller glass controls. Only the outer surface samples the page. */
@@ -465,8 +500,8 @@ html[data-glass-material="solid"] [class*="backdrop-blur"] {
   backdrop-filter: none;
 }
 
-html[data-glass-material="liquid"] {
-  --glass-blur: 22px;
+html[data-glass-material="liquid"]:not([data-glass-opaque]) {
+  --glass-blur: calc(22px * var(--lumi-glass-blur-scale));
   --glass-saturation: 1.32;
   --glass-edge: rgb(255 255 255 / 92%);
   --glass-side: rgb(255 255 255 / 58%);
@@ -519,7 +554,7 @@ html[data-glass-material="liquid"] {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html[data-glass-material="liquid"]:not([data-workspace-focus="true"]) {
+  html[data-glass-material="liquid"]:not([data-glass-opaque], [data-workspace-focus="true"]) {
     & .composer-frame:focus-within::after,
     & :is(.dialog-glass, .dropdown-glass):focus-within {
       animation: glass-focus 480ms ease-out;
@@ -783,6 +818,35 @@ html[data-glass-material="liquid"] {
     background-position:
       calc(100% + 4.5rem) 0,
       0 0;
+  }
+}
+
+/* Let finite exit animations finish so dialogs and menus can still unmount. */
+html[data-render-paused] {
+  & :is(
+    .animate-pulse,
+    .animate-spin,
+    .animate-ping,
+    .animate-skeleton,
+    .animate-status-pulse,
+    .animate-status-ping,
+    [class~="motion-safe:animate-ping"],
+    [class~="motion-safe:animate-pulse"],
+    [class~="motion-safe:animate-skeleton"],
+    [class~="motion-safe:animate-status-pulse"],
+    [class~="motion-safe:animate-status-ping"],
+    [class~="motion-safe:visible-animate-spin"],
+    .live-tool-shine,
+    .live-activity-focus,
+    .live-activity-focus-counter,
+    .lumi-phase-pulse
+  ),
+  & [data-composer-status="attention"] > .composer-status-light,
+  & .composer-status-light::before,
+  & :is([data-effort-fill], [data-effort-thumb], [data-effort-rail])::before,
+  & :is([data-effort-fill], [data-effort-thumb], [data-effort-rail])::after {
+    animation-play-state: paused !important;
+    will-change: auto !important;
   }
 }
 
@@ -1284,7 +1348,7 @@ html[data-glass-material="liquid"] {
     outline: none;
   }
 
-  [data-preview-panel-mode="inline"] [data-right-panel-surface-content] [data-surface-subheader] {
+  [data-preview-panel-mode="inline"] :is([data-right-panel-surface-content], [data-split-pane]) [data-surface-subheader] {
     height: calc(var(--spacing) * 7);
     min-height: calc(var(--spacing) * 7);
     margin-bottom: calc(var(--spacing) * 3);
@@ -1833,6 +1897,7 @@ html[data-theme-id] [data-chat-header] [data-toolbar-control] {
 }
 
 html[data-theme-id="rinko-nocturne"][data-glass-material="liquid"]:not(
+    [data-glass-opaque],
     [data-workspace-focus="true"]
   ) {
   --glass-edge: light-dark(#f6f3ffe8, #f6f3ff36);
@@ -1846,7 +1911,7 @@ html[data-theme-id="rinko-nocturne"][data-glass-material="liquid"]:not(
 
 /* Static light on the canvas and window edges. Avoid filters on the large
    scrolling regions and on ancestors of fixed titlebar controls. */
-html[data-glass-material="liquid"]:not([data-workspace-focus="true"]):is(
+html[data-glass-material="liquid"]:not([data-glass-opaque], [data-workspace-focus="true"]):is(
     [data-theme-id="frostveil"],
     [data-theme-id="sakura-mist"],
     [data-theme-id="rinko-nocturne"],
@@ -1960,7 +2025,7 @@ html[data-theme-id] [data-chat-header] [data-slot="separator"] {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-glass-material="solid"]) {
+  html:not([data-glass-material="solid"], [data-glass-opaque]) {
     & [data-composer-status="working"] > .composer-status-light::before {
       content: "";
       position: absolute;
@@ -2086,11 +2151,14 @@ html[data-theme-id="cyber-terminal"] .welcome-backdrop {
   }
 }
 
-/* Wallpaper artwork for built-in themes. */
-html[data-theme-background]:not(:has([data-mini-collapsed])):is(
-    [data-theme-id="frostveil"],
-    [data-theme-id="sakura-mist"],
-    [data-theme-id="rinko-nocturne"]
+/* Local artwork overrides the day/night pair without replacing the theme's own asset URLs. */
+html:not(:has([data-mini-collapsed])):is(
+    [data-lumi-wallpaper],
+    [data-theme-background]:is(
+      [data-theme-id="frostveil"],
+      [data-theme-id="sakura-mist"],
+      [data-theme-id="rinko-nocturne"]
+    )
   ) {
   --wall-level: clamp(
     0%,
@@ -2120,6 +2188,7 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
       contain: strict;
       will-change: opacity, transform;
       background-image:
+        var(--lumi-wall-shade),
         radial-gradient(
           ellipse 74% 80% at 14% 0%,
           color-mix(in srgb, var(--wall-canvas) calc(var(--wall-level) * 0.38), transparent),
@@ -2135,6 +2204,7 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
       background-position:
         center,
         center,
+        center,
         var(--wallpaper-pos-x, 78%) 30%;
       background-size: cover;
       /* Keep room to pan even when the viewport matches the 16:9 artwork. */
@@ -2142,7 +2212,8 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
         background-size:
           cover,
           cover,
-          125% auto;
+          cover,
+          var(--lumi-wall-size, 125% auto);
       }
       background-repeat: no-repeat;
       transform-origin: var(--wallpaper-pos-x, 78%) 30%;
@@ -2158,7 +2229,7 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
 
     &::before {
       content: "";
-      --wall-image: var(--theme-background-image, none);
+      --wall-image: var(--lumi-wallpaper-night, var(--theme-background-image, none));
     }
 
     /* Keep one contrast floor under text, even at the clear end of the slider.
@@ -2226,13 +2297,17 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
     }
   }
 
-  &[data-theme-background-day] body:has([data-chat-canvas])::after {
+  &[data-lumi-wallpaper="local"] {
+    --lumi-wall-size: cover;
+  }
+
+  &:is([data-theme-background-day], [data-lumi-wallpaper="frostveil"]):not([data-lumi-wallpaper="local"]) body:has([data-chat-canvas])::after {
     content: "";
-    --wall-image: var(--theme-background-image-day);
+    --wall-image: var(--lumi-wallpaper-day, var(--theme-background-image-day));
     opacity: 0;
   }
 
-  &:not(.dark)[data-theme-background-day] body:has([data-chat-canvas])::after {
+  &:not(.dark):is([data-theme-background-day], [data-lumi-wallpaper="frostveil"]):not([data-lumi-wallpaper="local"]) body:has([data-chat-canvas])::after {
     opacity: 1;
     @starting-style {
       opacity: 0;
@@ -2249,6 +2324,15 @@ html[data-theme-background]:not(:has([data-mini-collapsed])):is(
     &::before,
     &::after {
       display: none;
+      will-change: auto;
+    }
+    & [data-slot="sidebar-inner"] {
+      background-color: var(--sidebar);
+      background-image: none;
+    }
+    & :is([data-chat-header], [data-right-panel-tabbar]) {
+      background-color: var(--toolbar-background, var(--background));
+      box-shadow: none;
     }
   }
 
@@ -4331,7 +4415,7 @@ html:has([data-mini-dialog="true"]) :is([data-slot="sidebar"], [data-sidebar-con
 }
 
 /* Sculpted floating composer elevation & smooth focus halo in liquid glass. */
-html[data-glass-material="liquid"]:not([data-workspace-focus="true"]) {
+html[data-glass-material="liquid"]:not([data-glass-opaque], [data-workspace-focus="true"]) {
   & [data-chat-composer-main-surface="true"] {
     box-shadow:
       inset 0 1px var(--glass-edge),
@@ -4349,6 +4433,61 @@ html[data-glass-material="liquid"]:not([data-workspace-focus="true"]) {
       0 14px 36px -16px
         color-mix(in srgb, var(--fv-glow, var(--ring)) 28%, var(--glass-shadow-color)),
       0 4px 12px -4px var(--glass-shadow-color);
+  }
+}
+
+/* A device accent sits above the active palette. Removing the attribute restores all roles. */
+html:root[data-lumi-accent] {
+  --primary: var(--lumi-accent);
+  --primary-foreground: var(--lumi-accent-ink);
+  --ring: color-mix(in srgb, var(--lumi-accent) 66%, var(--foreground));
+  --message-action: var(--primary);
+  --message-action-foreground: var(--primary-foreground);
+  --message-action-hover: color-mix(in srgb, var(--primary) 92%, var(--primary-foreground));
+  --fv-focus: var(--ring);
+  --fv-start: var(--primary);
+  --fv-end: var(--primary);
+  --fv-glow: var(--primary);
+  --fv-ink: var(--primary-foreground);
+
+  &,
+  & [data-app-sidebar] {
+    --accent: color-mix(in srgb, var(--lumi-accent) 16%, var(--background));
+    --accent-foreground: var(--foreground);
+  }
+
+  & :is([data-composer-action="interrupt"], [data-button-variant="destructive"]) {
+    --fv-ink: light-dark(#fff, #101729);
+  }
+}
+
+.lumi-wallpaper-preview {
+  background-image:
+    var(--lumi-wall-shade),
+    var(--lumi-wallpaper-day, var(--theme-background-image-day, var(--theme-background-image, none)));
+  background-position: var(--wallpaper-pos-x, 78%) 30%;
+  background-size: cover;
+  transform: scale(var(--wallpaper-scale, 1));
+  transform-origin: var(--wallpaper-pos-x, 78%) 30%;
+
+  @variant dark {
+    background-image:
+      var(--lumi-wall-shade),
+      var(--lumi-wallpaper-night, var(--theme-background-image, none));
+  }
+}
+
+@keyframes lumi-phase-breathe {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.78);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-glass-material="solid"], [data-glass-opaque]) .lumi-phase-pulse {
+    animation: lumi-phase-breathe 1.8s ease-in-out infinite;
+    animation-play-state: var(--visible-animation-state, paused);
   }
 }
 

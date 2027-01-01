@@ -134,7 +134,7 @@ import {
   usePreferredEditor,
 } from "../editorPreferences";
 import { openInEditorMenuLabel } from "../editorLabels";
-import { useDiffThemeName } from "../lib/diffRendering";
+import { useCodeThemeName } from "../lib/codeTheme";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useClientSettings } from "../hooks/useSettings";
@@ -233,7 +233,12 @@ import {
 import type { Element as HastElement } from "hast";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
-import { splitMarkdownStreamBlocks, type MarkdownStreamBlocks } from "./chat/markdownStreamBlocks";
+import {
+  createMarkdownStreamSplitter,
+  previousMarkdownBlocks,
+  splitMarkdownStreamBlocks,
+  type MarkdownStreamBlocks,
+} from "./chat/markdownStreamBlocks";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
@@ -607,9 +612,15 @@ function getPrefixTextFlags(finishedBlocks: ReadonlyArray<string>): PrefixTextFl
   if (finishedBlocks.length === 0) return EMPTY_PREFIX_TEXT_FLAGS;
   const cached = prefixTextFlagsByBlocks.get(finishedBlocks);
   if (cached !== undefined) return cached;
-  let hasInsight = false;
-  let mayHaveIssueLink = false;
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
+  const prior = previousMarkdownBlocks(finishedBlocks);
+  const flagsBefore = prior && prefixTextFlagsByBlocks.get(prior);
+  let hasInsight = flagsBefore?.hasInsight ?? false;
+  let mayHaveIssueLink = flagsBefore?.mayHaveIssueLink ?? false;
+  for (
+    let index = prior && flagsBefore ? prior.length : 0;
+    index < finishedBlocks.length;
+    index += 1
+  ) {
     const block = finishedBlocks[index]!;
     if (!hasInsight && block.includes("★ Insight")) hasInsight = true;
     if (!mayHaveIssueLink && mayContainStandaloneIssueLink(block)) mayHaveIssueLink = true;
@@ -633,9 +644,11 @@ function getPrefixFileLinkSources(
   if (cached !== undefined) return cached;
 
   let configCache = finishedBlockFileLinkSourcesByConfig.get(config);
-  const hrefs = new Set<string>();
-  const spans = new Set<string>();
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
+  const prior = previousMarkdownBlocks(finishedBlocks);
+  const before = prior && prefixFileLinkSourcesByBlocks.get(prior)?.get(config);
+  let hrefs: Set<string> | undefined;
+  let spans: Set<string> | undefined;
+  for (let index = prior && before ? prior.length : 0; index < finishedBlocks.length; index += 1) {
     const block = finishedBlocks[index]!;
     let sources = configCache?.get(block);
     if (!sources) {
@@ -652,14 +665,24 @@ function getPrefixFileLinkSources(
       configCache.set(block, sources);
       cachedBlockChars += block.length;
     }
-    for (const href of sources.hrefs) hrefs.add(href);
-    for (const span of sources.spans) spans.add(span);
+    for (const href of sources.hrefs) {
+      if (!before?.hrefs.has(href)) (hrefs ??= new Set(before?.hrefs)).add(href);
+    }
+    for (const span of sources.spans) {
+      if (!before?.spans.has(span)) (spans ??= new Set(before?.spans)).add(span);
+    }
   }
-  const entry: PrefixFileLinkSources = {
-    hrefs,
-    spans,
-    key: JSON.stringify([[...hrefs], [...spans]]),
-  };
+  const base = before ?? EMPTY_PREFIX_FILE_LINK_SOURCES;
+  const mergedHrefs = hrefs ?? base.hrefs;
+  const mergedSpans = spans ?? base.spans;
+  const entry: PrefixFileLinkSources =
+    !hrefs && !spans
+      ? base
+      : {
+          hrefs: mergedHrefs,
+          spans: mergedSpans,
+          key: JSON.stringify([[...mergedHrefs], [...mergedSpans]]),
+        };
   if (byConfig === undefined) {
     byConfig = new Map();
     prefixFileLinkSourcesByBlocks.set(finishedBlocks, byConfig);
@@ -781,7 +804,7 @@ function useChatMarkdownState(
   const gt = useGT();
   const messages = useMessages();
   const resolvedTheme = useRenderedAppearance();
-  const diffThemeName = useDiffThemeName(resolvedTheme);
+  const diffThemeName = useCodeThemeName(resolvedTheme);
   const markdownRef = useRef<HTMLElement>(null);
   const mediaRequestId = useRef(0);
   const mediaScopeKey = [
@@ -2543,42 +2566,51 @@ const MarkdownSource = memo(function MarkdownSource({
   );
 });
 
-const EMPTY_MARKDOWN_ELEMENTS: ReadonlyArray<React.ReactElement> = [];
+// A page keeps the same key as its last live block closes. Previously mounted code blocks
+// keep their selection and wrap state, and React only reconciles the final partial page.
+const PAGE_SIZE = 32;
+interface MarkdownPages {
+  readonly pages: ReadonlyArray<React.ReactElement>;
+  readonly partial: ReadonlyArray<React.ReactElement>;
+  readonly length: number;
+}
+const EMPTY_MARKDOWN_PAGES: MarkdownPages = { pages: [], partial: [], length: 0 };
 const finishedMarkdownElementsCache = new WeakMap<
   ReadonlyArray<string>,
-  WeakMap<WordsHastOptions, ReadonlyArray<React.ReactElement>>
+  WeakMap<WordsHastOptions, MarkdownPages>
 >();
 
 function getFinishedMarkdownElements(
   finishedBlocks: ReadonlyArray<string>,
   markdown: WordsHastOptions,
-): ReadonlyArray<React.ReactElement> {
-  if (finishedBlocks.length === 0) return EMPTY_MARKDOWN_ELEMENTS;
+): MarkdownPages {
+  if (finishedBlocks.length === 0) return EMPTY_MARKDOWN_PAGES;
   let byOptions = finishedMarkdownElementsCache.get(finishedBlocks);
   const cached = byOptions?.get(markdown);
   if (cached !== undefined) return cached;
-  const elements: Array<React.ReactElement> = [];
-  let offset = 0;
-  for (let index = 0; index < finishedBlocks.length; index += 1) {
+  const prior = previousMarkdownBlocks(finishedBlocks);
+  const before = prior && finishedMarkdownElementsCache.get(prior)?.get(markdown);
+  const pages = before ? [...before.pages] : [];
+  let partial = before ? [...before.partial] : [];
+  let offset = before?.length ?? 0;
+  for (let index = prior && before ? prior.length : 0; index < finishedBlocks.length; index += 1) {
     const source = finishedBlocks[index]!;
-    elements.push(
-      <MarkdownSource
-        // Blocks only change at the end, so the index keeps every finished block mounted.
-        key={index}
-        text={source}
-        offset={offset}
-        markdown={markdown}
-        cache
-      />,
+    partial.push(
+      <MarkdownSource key={index} text={source} offset={offset} markdown={markdown} cache />,
     );
     offset += source.length;
+    if (partial.length === PAGE_SIZE) {
+      pages.push(<React.Fragment key={pages.length}>{partial}</React.Fragment>);
+      partial = [];
+    }
   }
   if (byOptions === undefined) {
     byOptions = new WeakMap();
     finishedMarkdownElementsCache.set(finishedBlocks, byOptions);
   }
-  byOptions.set(markdown, elements);
-  return elements;
+  const result = { pages, partial, length: offset };
+  byOptions.set(markdown, result);
+  return result;
 }
 
 function ChatMarkdown({
@@ -2609,7 +2641,8 @@ function ChatMarkdown({
   // the whole message, need the whole text.
   const canSplitStreamingBlocks =
     keepBlocks && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange;
-  const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(text) : null;
+  const [splitStream] = useState(createMarkdownStreamSplitter);
+  const streamingBlocks = canSplitStreamingBlocks ? splitStream(text) : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
       { text, inline, ...props },
@@ -2630,29 +2663,25 @@ function ChatMarkdown({
           streamingBlocks.tail.includes("★ Insight")
         : text.includes("★ Insight")),
   });
-  const sources =
+  const finished =
     streamingBlocks === null
-      ? [
-          <MarkdownSource
-            key={0}
-            text={text}
-            offset={0}
-            markdown={markdown}
-            cache={!props.isStreaming}
-          />,
-        ]
-      : [
-          ...getFinishedMarkdownElements(streamingBlocks.finished, markdown),
-          <MarkdownSource
-            key={streamingBlocks.finished.length}
-            text={streamingBlocks.tail}
-            offset={streamingBlocks.finishedLength}
-            markdown={markdown}
-            // Every block before the last is finished, so its parse can be reused.
-            cache={!props.isStreaming}
-          />,
-        ];
-
+      ? EMPTY_MARKDOWN_PAGES
+      : getFinishedMarkdownElements(streamingBlocks.finished, markdown);
+  const sources = [
+    ...finished.pages,
+    <React.Fragment key={finished.pages.length}>
+      {[
+        ...finished.partial,
+        <MarkdownSource
+          key={streamingBlocks?.finished.length ?? 0}
+          text={streamingBlocks?.tail ?? text}
+          offset={streamingBlocks?.finishedLength ?? 0}
+          markdown={markdown}
+          cache={!props.isStreaming}
+        />,
+      ]}
+    </React.Fragment>,
+  ];
   return (
     <Root
       ref={bindMarkdownRef}

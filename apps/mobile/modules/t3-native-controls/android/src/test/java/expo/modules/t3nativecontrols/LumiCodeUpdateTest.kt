@@ -23,12 +23,15 @@ class LumiCodeUpdateTest {
   private val pages = "https://anking8704.github.io/LumiCode/updates/$manifest"
   private val apk = "$base/download/v0.2.3/$name"
 
+  private fun digest(bytes: ByteArray) = ApkDigest(bytes.size.toLong(),
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+
   @Test
   fun streamsMultipleBuffersAndDeletesMismatchedBytes() {
     val bytes = ByteArray(65536 * 4 + 91) { it.toByte() }
     val events = mutableListOf<Int>()
     val file = LumiCodeUpdateFiles.save(
-      temp.root, name, bytes.inputStream(), bytes.size.toLong(), {}, events::add
+      LumiCodeUpdateFiles.partial(temp.root, name, digest(bytes)), name, bytes.inputStream(), digest(bytes), 0, {}, events::add
     )
     assertEquals(file.canonicalFile, LumiCodeUpdateFiles.resolve(temp.root, file.toURI().toString()))
     val expected = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -65,25 +68,50 @@ class LumiCodeUpdateTest {
   }
 
   @Test
-  fun boundedWritesNeverLeaveAPartialDownload() {
-    val input = ByteArray(65537)
-    for (size in listOf(1L, 65538L)) {
-      assertThrows(IllegalArgumentException::class.java) {
-        LumiCodeUpdateFiles.save(temp.root, name, input.inputStream(), size, {}, {})
+  fun resumesOnMirrorOrReplacesOnFullReply() {
+    val bytes = ByteArray(65538) { it.toByte() }
+    val expected = digest(bytes)
+    for (resume in listOf(true, false)) {
+      val part = LumiCodeUpdateFiles.partial(temp.root, name, expected)
+      var cancelled = false
+      assertThrows(CancellationException::class.java) {
+        LumiCodeUpdateFiles.save(part, name, bytes.inputStream(), expected, 0,
+          { if (cancelled) throw CancellationException() }, { cancelled = true })
       }
+      assertEquals(65536L, part.length())
+      val invalid = LumiCodeUpdateRequest("invalid") { Reply(it, range = "bytes 1-2/65538") }
+      assertThrows(IllegalArgumentException::class.java) { invalid.download(temp.root, apk, name, expected) {} }
+      val reply = if (resume) Reply(URI(apk), bytes = bytes.copyOfRange(65536, 65538),
+        range = "bytes 65536-65537/65538") else Reply(URI(apk), bytes = bytes)
+      val request = LumiCodeUpdateRequest("resume") { reply }
+      val file = request.download(temp.root, "https://hk.gh-proxy.org/$apk", name, expected) {}
+      assertEquals("bytes=65536-", reply.getRequestProperty("Range"))
+      assertTrue(file.readBytes().contentEquals(bytes))
     }
-    var cancelled = false
-    assertThrows(CancellationException::class.java) {
-      LumiCodeUpdateFiles.save(temp.root, name, input.inputStream(), input.size.toLong(),
-        { if (cancelled) throw CancellationException() }, { cancelled = true })
+  }
+
+  @Test
+  fun isolatesChangedDigestAndNeverPublishesInvalidBytes() {
+    val expected = digest(byteArrayOf(1, 2))
+    val first = LumiCodeUpdateFiles.partial(temp.root, name, digest(byteArrayOf(2, 1)))
+    first.writeBytes(byteArrayOf(2))
+    val part = LumiCodeUpdateFiles.partial(temp.root, name, expected)
+    assertFalse(first.exists())
+    assertThrows(IllegalArgumentException::class.java) {
+      LumiCodeUpdateFiles.save(part, name, byteArrayOf(1).inputStream(), expected, 0, {}, {})
     }
-    assertTrue(LumiCodeUpdateFiles.directory(temp.root).listFiles().orEmpty().isEmpty())
+    assertEquals(1L, part.length())
+    assertThrows(SecurityException::class.java) {
+      LumiCodeUpdateFiles.save(part, name, byteArrayOf(3).inputStream(), expected, 1, {}, {})
+    }
+    assertFalse(part.exists())
+    assertFalse(File(part.parentFile, name).exists())
   }
 
   private class Reply(
     location: URI,
     private val redirect: String? = null,
-    private val bytes: ByteArray = byteArrayOf()
+    private val bytes: ByteArray = byteArrayOf(), private val range: String? = null
   ) : HttpsURLConnection(location.toURL()) {
     var closed = false
     override fun getResponseCode(): Int {
@@ -91,9 +119,9 @@ class LumiCodeUpdateTest {
       assertTrue(connectTimeout in 1..12000)
       assertTrue(readTimeout in 1..30000)
       assertEquals("identity", getRequestProperty("Accept-Encoding"))
-      return if (redirect == null) 200 else 302
+      return if (range != null) 206 else if (redirect == null) 200 else 302
     }
-    override fun getHeaderField(name: String) = if (name == "Location") redirect else null
+    override fun getHeaderField(name: String) = if (name == "Location") redirect else if (name == "Content-Range") range else null
     override fun getContentLengthLong() = bytes.size.toLong()
     override fun getInputStream() = bytes.inputStream()
     override fun connect() {}
@@ -137,7 +165,7 @@ class LumiCodeUpdateTest {
     }
     assertEquals(json, request.manifest("$base/latest/download/$manifest", "manual"))
     val progress = mutableListOf<Int>()
-    val file = request.download(temp.root, apk, name, bytes.size.toLong(), progress::add)
+    val file = request.download(temp.root, apk, name, digest(bytes), progress::add)
     assertEquals(File(temp.root.canonicalFile,"updates/$name"), file)
     assertTrue(file.readBytes().contentEquals(bytes))
     assertEquals(listOf(99, 100), progress)

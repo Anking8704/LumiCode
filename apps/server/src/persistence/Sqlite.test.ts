@@ -40,6 +40,16 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
 
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      assert.deepStrictEqual(yield* sql`PRAGMA cache_size`, [
+        { cache_size: -NodeSqliteClient.SQLITE_WRITER_CACHE_KIB },
+      ]);
+      assert.deepStrictEqual(yield* sql`PRAGMA temp_store`, [{ temp_store: 2 }]);
+      const plans = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN SELECT payload_json FROM orchestration_v2_projection_messages
+        WHERE thread_id = 'test' ORDER BY created_at, message_id LIMIT 100
+      `;
+      expect(plans.some((plan) => /SEARCH .* USING INDEX/.test(plan.detail))).toBe(true);
+      expect(plans.some((plan) => plan.detail.includes("TEMP B-TREE"))).toBe(false);
       const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
       `;

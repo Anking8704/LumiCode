@@ -44,7 +44,7 @@ export function SidebarThreadHostPressureIcon(props: {
       role="img"
       aria-label={note}
       data-testid={`sidebar-host-pressure-${props.threadId}`}
-      className="size-3 shrink-0 text-warning-foreground"
+      className="size-3 shrink-0 text-warning-foreground motion-safe:animate-pulse motion-safe:[animation-iteration-count:2]"
     />
   );
 }
@@ -56,7 +56,7 @@ export function SidebarThreadHostPressureLine(props: {
   const note = useThreadHostPressureNote(props.environmentId, props.threadId);
   if (note === null) return null;
   return (
-    <div className="flex min-w-0 items-start gap-2 text-warning">
+    <div className="flex min-w-0 items-start gap-2 text-warning-foreground tabular-nums">
       <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
       <div className="min-w-0 flex-1 wrap-break-word">{note}</div>
     </div>

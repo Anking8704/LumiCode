@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type {
   HostDiskSnapshot,
+  HostMemorySnapshot,
   HostPressure,
   HostPressureAgent,
   HostPressureLevel,
@@ -37,6 +38,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Config from "../config.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+import { readWindowsCommit } from "./windowsCommit.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
 
 export class HostResources extends Context.Service<
@@ -72,6 +74,7 @@ export const HostSystemProbes = Context.Reference<{
   readonly cpus: () => ReadonlyArray<HostCpuSample>;
   readonly totalmem: () => number;
   readonly freemem: () => number;
+  readonly windowsCommit?: typeof readWindowsCommit;
   readonly loadavg: () => ReadonlyArray<number>;
   readonly availableParallelism: () => number;
 }>("t3/resourceTelemetry/HostResources/HostSystemProbes", {
@@ -81,6 +84,7 @@ export const HostSystemProbes = Context.Reference<{
     cpus: () => NodeOS.cpus(),
     totalmem: () => NodeOS.totalmem(),
     freemem: () => NodeOS.freemem(),
+    windowsCommit: readWindowsCommit,
     loadavg: () => NodeOS.loadavg(),
     availableParallelism: () => NodeOS.availableParallelism(),
   }),
@@ -193,6 +197,10 @@ function psiAverage(text: string, kind: "some" | "full", window: "avg10" | "avg6
 }
 
 export interface PressureSample {
+  readonly windows?: {
+    readonly memory: HostMemorySnapshot;
+    readonly previousIdle: number | null;
+  };
   /** Linux PSI avg10 percentages for memory: the host's, or the server cgroup's without the slice. */
   readonly memorySome: number | null;
   readonly memoryFull: number | null;
@@ -270,6 +278,28 @@ function diskLevel(previous: HostPressureLevel, free: number, total: number): Ho
   return below("elevated", Math.min(20 * GiB, total * 0.15)) ? "elevated" : "none";
 }
 
+function windowsMemoryLevel(previous: HostPressureLevel, memory: HostMemorySnapshot): HostPressureLevel {
+  const { availableMemoryBytes: available, totalMemoryBytes: total, commit } = memory;
+  const committed = commit ? commit.usedBytes / commit.limitBytes : 0;
+  const severe = previous === "severe";
+  const strained = previous !== "none";
+  if (available < Math.max((severe ? 1024 : 800) * 1024 ** 2, total * (severe ? 0.08 : 0.06)) ||
+      committed >= (severe ? 0.93 : 0.96)) return "severe";
+  if (available < Math.max((strained ? 2 : 1.5) * GiB, total * (strained ? 0.15 : 0.12)) ||
+      committed >= (strained ? 0.86 : 0.90)) return "elevated";
+  return "none";
+}
+
+// Windows has no load average. Require two consecutive busy intervals for
+// escalation, but let a single clearly idle interval end a warning.
+function windowsCpuLevel(previous: HostPressureLevel, idle: number | null, before: number | null) {
+  if (idle === null) return previous;
+  const sustained = Math.max(idle, before ?? 1);
+  if (sustained < 0.05 || (previous === "severe" && idle < 0.08)) return "severe";
+  if (sustained < 0.10 || (previous !== "none" && idle < 0.15)) return "elevated";
+  return "none";
+}
+
 /**
  * `full` means every task waited. The agents slice is throttled first, so it gets looser
  * thresholds. Host PSI also rises for a cgroup outside T3 stalled at its own limit, so beside
@@ -289,7 +319,7 @@ export function nextPressureLevels(
     sample.agentsMemoryFull === null ||
     sample.memoryAvailableShare === null ||
     sample.memoryAvailableShare < SHORT_MEMORY_SHARE;
-  const memory = memoryRead
+  const memory = sample.windows ? windowsMemoryLevel(previous.memory, sample.windows.memory) : memoryRead
     ? worst([
         hostMemoryCounts
           ? grade(previous.memory, sample.memorySome, 10, Number.POSITIVE_INFINITY)
@@ -305,7 +335,7 @@ export function nextPressureLevels(
               : "none",
       ])
     : previous.memory;
-  const cpu =
+  const cpu = sample.windows ? windowsCpuLevel(previous.cpu, sample.cpuIdle, sample.windows.previousIdle) :
     sample.cpuSome !== null
       ? sample.cpuIdle === null
         ? cpuPsiLevel(previous.cpu, sample.cpuSome)
@@ -699,6 +729,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   );
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
+  const lastWindowsIdle = yield* Ref.make<number | null>(null);
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
@@ -1023,6 +1054,7 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
+    const windows = platform === "win32";
     const linux = platform === "linux";
     const root = linux ? yield* cgroupRoot : CGROUP_ROOT;
     const agents = linux ? yield* agentScope.controlGroups : undefined;
@@ -1042,9 +1074,14 @@ const make = Effect.fn("makeHostResources")(function* () {
       : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`${root}${agents.slice}/memory.pressure`);
-    const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
+    const meminfo = linux ? yield* readFile("/proc/meminfo") : "";
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
+    const totalMemoryBytes = memoryTotal ? Number(memoryTotal) * 1024 : probes.totalmem();
+    const availableMemoryBytes = Math.min(totalMemoryBytes, Math.max(0,
+      memoryAvailable ? Number(memoryAvailable) * 1024 : probes.freemem()));
+    const commit = windows ? probes.windowsCommit?.() : undefined;
+    const memorySnapshot = { totalMemoryBytes, availableMemoryBytes, ...(commit ? { commit } : {}) };
     // The running sidecar reads it: under pressure a newly spawned `sysctl` may never start.
     const darwinMemoryLevel =
       platform === "darwin"
@@ -1066,7 +1103,7 @@ const make = Effect.fn("makeHostResources")(function* () {
     // Load can far exceed busy CPUs (Linux counts disk waits; a swapping Mac read 9.6 on 8 cores
     // at 85% idle), so it means work waits for a CPU only while the CPUs are nearly all busy.
     let hostCpu =
-      loadPerCpu !== null
+      windows || loadPerCpu !== null
         ? {
             ...readCpu(probes.cpus),
             quota: null,
@@ -1087,7 +1124,9 @@ const make = Effect.fn("makeHostResources")(function* () {
     }
     yield* Ref.set(lastHostCpu, hostCpu);
     const disk = yield* diskSpace;
+    const previousIdle = windows ? yield* Ref.getAndSet(lastWindowsIdle, cpuIdle) : null;
     const sample: PressureSample = {
+      ...(windows ? { windows: { memory: memorySnapshot, previousIdle } } : {}),
       memorySome: psiAverage(memoryPsi, "some", "avg10"),
       memoryFull: psiAverage(memoryPsi, "full", "avg10"),
       agentsMemoryFull: psiAverage(agentsPsi, "full", "avg10"),
@@ -1105,13 +1144,13 @@ const make = Effect.fn("makeHostResources")(function* () {
     };
     const unread = yield* Ref.updateAndGet(unreadSamples, (counts) => ({
       memory:
-        sample.memorySome === null &&
+        !windows && sample.memorySome === null &&
         sample.memoryFull === null &&
         sample.agentsMemoryFull === null &&
         darwinMemoryLevel === null
           ? counts.memory + 1
           : 0,
-      cpu: cpuSome === null && (loadPerCpu === null || cpuIdle === null) ? counts.cpu + 1 : 0,
+      cpu: cpuSome === null && ((!windows && loadPerCpu === null) || cpuIdle === null) ? counts.cpu + 1 : 0,
       io: sample.ioFull === null ? counts.io + 1 : 0,
       disk: disk === null ? counts.disk + 1 : 0,
     }));
@@ -1207,8 +1246,16 @@ const make = Effect.fn("makeHostResources")(function* () {
               }),
             ),
           );
+    // Do not invalidate every connected client's config for tiny fluctuations.
+    const quantum = 32 * 1024 ** 2;
+    const bucket = (bytes: number) => Math.floor(bytes / quantum) * quantum;
     const pressure = {
       ...next,
+      memorySnapshot: {
+        totalMemoryBytes,
+        availableMemoryBytes: bucket(availableMemoryBytes),
+        ...(commit ? { commit: { ...commit, usedBytes: bucket(commit.usedBytes) } } : {}),
+      },
       ...(macMemory
         ? {
             macOSMemory: warning

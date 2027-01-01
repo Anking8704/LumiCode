@@ -392,18 +392,26 @@ function quietRows<Row>(
     const previous = Option.getOrNull(get.self<{ live: typeof live; quiet: typeof live }>());
     if (!previous?.live.length) return { live, quiet: live };
     let byKey: Map<string, Row> | undefined;
-    const quiet = live.map((row, index) => {
+    let quiet: Row[] | undefined;
+    for (let index = 0; index < live.length; index++) {
+      const row = live[index]!;
+      if (previous.live[index] === row) continue;
       let held = previous.quiet[index];
-      if (held !== undefined && previous.live[index] === row) return held;
-      // A family can insert or remove rows ahead of another family's streaming thread.
-      if (held === undefined && byKey === undefined) return row;
-      if (held === undefined || key(held) !== key(row)) {
-        byKey ??= new Map(previous.quiet.map((item) => [key(item), item]));
-        held = byKey.get(key(row));
+      // A family insertion can shift other families' streaming rows.
+      if (held !== undefined && key(held) !== key(row)) {
+        if (!byKey) {
+          byKey = new Map();
+          for (const item of previous.quiet) byKey.set(key(item), item);
+        }
       }
-      return held !== undefined && held !== row && same(held, row) ? held : row;
-    });
-    return { live, quiet };
+      if (byKey) held = byKey.get(key(row));
+      const next = held !== undefined && held !== row && same(held, row) ? held : row;
+      if (next !== previous.quiet[index]) {
+        (quiet ??= previous.quiet.slice(0, live.length))[index] = next;
+      }
+    }
+    if (!quiet && live.length < previous.quiet.length) quiet = previous.quiet.slice(0, live.length);
+    return { live, quiet: quiet ?? previous.quiet };
   });
   return Atom.make((get) => get(rows).quiet).pipe(Atom.withEquality(arrayElementsEqual<Row>));
 }

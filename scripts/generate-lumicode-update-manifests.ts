@@ -15,6 +15,7 @@ import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -97,16 +98,20 @@ export const writeGitHubDesktopManifest = Effect.fn("lumicode.writeGitHubDesktop
 
 export const generateLumiCodeUpdateManifests = Effect.fn("lumicode.generateUpdateManifests")(
   function* (input: {
-    readonly version: string;
+    readonly version?: string;
+    readonly desktopVersion?: string;
+    readonly mobileVersion?: string;
     readonly versionCode: number;
     readonly releaseDir: string;
     readonly outputDir: string;
     readonly releaseNotes: string;
   }) {
-    const { version, versionCode, releaseDir, outputDir, releaseNotes } = input;
+    const { versionCode, releaseDir, outputDir, releaseNotes } = input;
+    const version = input.mobileVersion ?? input.version;
+    const desktopVersion = input.desktopVersion ?? input.version;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    if (!validVersion(version) || !validCode(versionCode) || !validNotes(releaseNotes)) {
+    if (!validVersion(version) || !validVersion(desktopVersion) || !validCode(versionCode) || !validNotes(releaseNotes)) {
       return yield* new InvalidRelease({
         reason:
           "Expected a stable version, a valid Android version code and at most 8192 characters of notes.",
@@ -129,7 +134,7 @@ export const generateLumiCodeUpdateManifests = Effect.fn("lumicode.generateUpdat
         mirrorUrl: LUMICODE_MIRROR + url,
         releaseNotes,
       })) + "\n";
-    const desktop = yield* desktopManifest(releaseDir, version, "x64", true, releaseNotes);
+    const desktop = yield* desktopManifest(releaseDir, desktopVersion, "x64", true, releaseNotes);
     yield* fs.makeDirectory(outputDir, { recursive: true });
     if (path.relative(yield* fs.realPath(releaseDir), yield* fs.realPath(outputDir)) === "") {
       return yield* new InvalidRelease({
@@ -145,9 +150,9 @@ export const generateLumiCodeUpdateManifests = Effect.fn("lumicode.generateUpdat
 const command = Command.make(
   "generate-lumicode-update-manifests",
   {
-    version: Flag.String("release-version").pipe(
-      Flag.withDescription("Stable version, for example 0.2.2."),
-    ),
+    version: Flag.String("release-version").pipe(Flag.withDefault(""), Flag.withDescription("Default version for both artifacts.")),
+    desktopVersion: Flag.String("desktop-version").pipe(Flag.optional),
+    mobileVersion: Flag.String("mobile-version").pipe(Flag.optional),
     versionCode: Flag.Int("version-code").pipe(
       Flag.withDescription("Android versionCode reported by aapt2."),
     ),
@@ -156,10 +161,10 @@ const command = Command.make(
     releaseNotes: Flag.String("notes").pipe(Flag.withDefault("")),
   },
   (input) =>
-    generateLumiCodeUpdateManifests(input).pipe(
+    generateLumiCodeUpdateManifests({ ...input, desktopVersion: Option.getOrElse(input.desktopVersion, () => input.version), mobileVersion: Option.getOrElse(input.mobileVersion, () => input.version) }).pipe(
       Effect.andThen(
         Console.log(
-          `LumiCode ${input.version} manifests written to ${input.outputDir} and ${input.releaseDir}/${LUMICODE_MOBILE_MANIFEST}.`,
+          `LumiCode manifests written to ${input.outputDir} and ${input.releaseDir}/${LUMICODE_MOBILE_MANIFEST}.`,
         ),
       ),
     ),

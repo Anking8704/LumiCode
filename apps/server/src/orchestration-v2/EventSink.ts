@@ -626,7 +626,10 @@ const layerBase: Layer.Layer<
         readonly sequence: number;
         readonly ordinal?: number;
       }>;
-      readonly projections: ReadonlyArray<Statement.Statement<unknown>>;
+      readonly projections: {
+        readonly statements: ReadonlyArray<Statement.Statement<unknown>>;
+        readonly touch: Statement.Statement<unknown> | undefined;
+      };
       readonly payloadLength: number;
     }
     type ProgressResult = OrchestrationV2StoredEvent | undefined | SqlError.SqlError;
@@ -646,11 +649,21 @@ const layerBase: Layer.Layer<
               const execute = (writes: ProgressWrite[]) => {
                 const statements: Statement.Statement<unknown>[] = [];
                 const rows: number[] = [];
-                for (const write of writes) {
+                for (let i = 0; i < writes.length; i++) {
+                  const write = writes[i]!;
                   statements.push(...write.prefix);
                   rows.push(statements.length);
                   statements.push(write.insert);
-                  statements.push(...write.projections);
+                  statements.push(...write.projections.statements);
+                  // Only a guaranteed touch can replace its predecessor. A node's
+                  // changes() guard stays inline. Recompute on single-write retries.
+                  const next = writes[i + 1];
+                  if (
+                    write.projections.touch &&
+                    (!next?.projections.touch || next.event.threadId !== write.event.threadId)
+                  ) {
+                    statements.push(write.projections.touch);
+                  }
                 }
                 statements.push(highWater);
                 return batch(statements).pipe(

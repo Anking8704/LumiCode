@@ -51,6 +51,9 @@ export type T3McpToolSummaryAction =
   | "project-delete"
   | "project-clone"
   | "environment-read"
+  | "host-resources"
+  | "artifact-preview"
+  | "artifact-cleanup"
   | "environment-links"
   | "environment-link"
   | "environment-unlink"
@@ -127,6 +130,7 @@ const T3_MCP_SERVER_ALIASES = new Set([
   "t3_code_direct",
 ]);
 
+const CLEANUP_EXECUTE = tool(["Clean", "Cleaning", "Cleaned", "old artifacts"], "artifact-cleanup");
 // `server: null` removes the server, so that call reads as a removal.
 const MCP_SERVER_REMOVE = tool(
   ["Remove", "Removing", "Removed", "an MCP server"],
@@ -444,6 +448,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   lumi_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   lumi_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   lumi_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
+  lumi_host_resources_check: tool(
+    ["Check", "Checking", "Checked", "host resources"],
+    "host-resources",
+  ),
+  lumi_cleanup_artifacts: tool(
+    ["Preview", "Previewing", "Previewed", "artifact cleanup"],
+    "artifact-preview",
+  ),
   lumi_environment_read: tool(
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
@@ -626,6 +638,7 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "lumi_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (name === "lumi_cleanup_artifacts" && fields?.dryRun === false) return CLEANUP_EXECUTE;
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)

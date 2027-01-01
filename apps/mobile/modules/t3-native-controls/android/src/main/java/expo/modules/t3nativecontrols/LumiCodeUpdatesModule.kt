@@ -35,12 +35,12 @@ class LumiCodeUpdatesModule : Module() {
       withContext(Dispatchers.IO) { LumiCodeUpdateRequest("manifest").manifest(url, redirects) }
     }
 
-    AsyncFunction("downloadApk").Coroutine { id: String, url: String, name: String, size: Int ->
+    AsyncFunction("downloadApk").Coroutine { id: String, url: String, name: String, size: Int, sha256: String ->
       val request = LumiCodeUpdateRequest(id)
       check(download.compareAndSet(null, request))
       try {
         withContext(Dispatchers.IO) {
-          request.download(context.cacheDir, url, name, size.toLong()) { percent ->
+          request.download(context.cacheDir, url, name, ApkDigest(size.toLong(), sha256)) { percent ->
             sendEvent("onUpdateProgress", mapOf("id" to id, "percent" to percent))
           }.toURI().toASCIIString()
         }

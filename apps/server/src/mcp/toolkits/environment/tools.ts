@@ -1,4 +1,6 @@
 import {
+  ArtifactCleanupInput,
+  ArtifactCleanupResult,
   BackgroundActivityProfile,
   BackgroundActivityProfileSelection,
   ExecutionEnvironmentDescriptor,
@@ -15,6 +17,7 @@ import {
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import { ArtifactCleanupService } from "../../../maintenance/ArtifactCleanupService.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -65,6 +68,56 @@ const Machine = Schema.Struct({
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
 });
+const HostResourcesCheckTool = Tool.make("lumi_host_resources_check", {
+  ...shared,
+  description:
+    "Check current RAM, Commit, CPU and high-load apps before heavy work. Respect worker and heap limits. For defer_and_ask, pause and ask first. A null fullScreen means the OS could not confirm foreground activity. Process CPU is percent of one core.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    workload: Schema.optionalKey(Schema.Literals(["test", "build", "browser", "heavy_script"])),
+  }),
+  success: Schema.Struct({
+    sampledAt: Schema.Number,
+    totalMemoryBytes: Schema.Number,
+    availableMemoryBytes: Schema.Number,
+    commitUsedPercent: Schema.NullOr(Schema.Number),
+    pressure: Schema.Struct({ memory: HostPressureLevel, cpu: HostPressureLevel }),
+    cpuCount: Schema.Number,
+    cpuUsedPercent: Schema.NullOr(Schema.Number),
+    lumiCode: Schema.Struct({
+      scope: Schema.Literals(["server", "application"]),
+      residentBytes: Schema.Number,
+      cpuPercent: Schema.NullOr(Schema.Number),
+    }),
+    fullScreen: Schema.NullOr(Schema.Boolean),
+    highLoadProcesses: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        residentBytes: Schema.Number,
+        cpuPercent: Schema.NullOr(Schema.Number),
+      }),
+    ),
+    verdict: Schema.Literals(["ok", "throttle", "defer_and_ask"]),
+    recommendedMaxWorkers: Schema.Literals([1, 2, 4]),
+    recommendedNodeHeapMb: Schema.Literals([1024, 1536, 2048, 4096]),
+    reason: Schema.String,
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const CleanupArtifactsTool = Tool.make("lumi_cleanup_artifacts", {
+  ...shared,
+  dependencies: [...shared.dependencies, ArtifactCleanupService],
+  description:
+    "Preview old installers, unused managed tools and stale temporary downloads. Defaults to dryRun true, retaining the latest valid stable version per group (keepLatestCount 1–5) and anything referenced by local update manifests. Only registered workspaces are accepted. Review candidates first. Set dryRun false and pass non-empty selectedIds from the preview to delete only those unchanged items (omitting or passing empty selectedIds deletes nothing). Full-access/default caller only.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...ArtifactCleanupInput.fields,
+  }),
+  success: ArtifactCleanupResult,
+}).annotate(Tool.Destructive, true);
+
 const EnvironmentReadTool = Tool.make("lumi_environment_read", {
   ...shared,
   description:
@@ -151,6 +204,8 @@ const McpServerUpdateTool = Tool.make("lumi_mcp_server_update", {
   }),
 }).annotate(Tool.Destructive, true);
 export const EnvironmentToolkit = Toolkit.make(
+  HostResourcesCheckTool,
+  CleanupArtifactsTool,
   EnvironmentReadTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,

@@ -263,6 +263,61 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
   });
 
   describe("search", () => {
+    it.effect("prunes build output for names but allows explicit paths and full tree reads", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({});
+        const outputs = [
+          ".gradle",
+          "android/build",
+          "release",
+          "packages/a/dist",
+          "target",
+          "node_modules/pkg",
+        ];
+        for (const dir of ["src", ...outputs]) yield* writeTextFile(cwd, `${dir}/samplex.ts`);
+        const query = { cwd, query: "samplex", kind: "file" as const, limit: 20 };
+        const names = yield* searchWorkspaceEntries(query);
+        expect(names.entries.map((entry) => entry.path)).toEqual(["src/samplex.ts"]);
+        const explicit = yield* searchWorkspaceEntries({ ...query, query: "target/samplex.ts" });
+        expect(explicit.entries).toContainEqual({ path: "target/samplex.ts", kind: "file" });
+        const service = yield* WorkspaceEntries.WorkspaceEntries;
+        const all = yield* service.list({ cwd });
+        expect(all.entries).toContainEqual({ path: "packages/a/dist/samplex.ts", kind: "file" });
+        expect((yield* searchWorkspaceEntries(query)).entries).toEqual(names.entries);
+      }),
+    );
+
+    it.effect("reuses negative worktree listings until refresh", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ git: true });
+        const vcs = yield* VcsProcess.VcsProcess;
+        let calls = 0;
+        const counted = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) => {
+              if (input.operation === "WorkspaceEntries.listWorktrees") calls++;
+              return vcs.run(input);
+            },
+          }),
+        );
+        const layer = Layer.effect(WorkspaceEntries.WorkspaceEntries, WorkspaceEntries.make).pipe(
+          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+          Layer.provide(counted),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* WorkspaceEntries.WorkspaceEntries;
+          for (const query of ["src/m", "src/mi", "src/mis"]) {
+            yield* service.search({ cwd, query, limit: 10 });
+          }
+          expect(calls).toBe(1);
+          yield* service.refresh(cwd);
+          yield* service.search({ cwd, query: "src/miss", limit: 10 });
+          expect(calls).toBe(2);
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+
     it.effect("applies the file filter before limiting search results", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-file-limit-" });

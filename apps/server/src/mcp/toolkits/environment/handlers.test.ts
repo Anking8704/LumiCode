@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
+  CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
@@ -23,6 +24,8 @@ import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
+import { HostLoadProbe } from "../../../resourceTelemetry/HostProcessLoad.ts";
+import * as Cleanup from "../../../maintenance/ArtifactCleanupService.ts";
 import * as NativeTelemetryClient from "../../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -103,6 +106,8 @@ const seedState = Layer.effectDiscard(
 
 const layerEnvironment = (
   overrides: {
+    readonly sampleHost?: boolean;
+    readonly readOnly?: boolean;
     readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
     readonly settings?: Partial<ServerSettings>;
   } = {},
@@ -145,26 +150,132 @@ const layerEnvironment = (
     Layer.provideMerge(
       Layer.mergeAll(
         layerSignIn,
+        Cleanup.layer.pipe(Layer.provide(layerSignIn)),
+        Layer.succeed(
+          HostLoadProbe,
+          Effect.succeed({
+            fullScreen: false,
+            processes: [
+              {
+                pid: 42,
+                image: "C:\\private\\game.exe",
+                residentBytes: 3 * 1024 ** 3,
+                cpuPercent: 110,
+              },
+              {
+                pid: 43,
+                image: "C:\\private\\LumiCode.exe",
+                residentBytes: 3 * 1024 ** 3,
+                cpuPercent: 300,
+              },
+              { pid: 44, image: "C:\\private\\idle.exe", residentBytes: 1024, cpuPercent: 0 },
+            ],
+          }),
+        ),
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId,
           requestNamespace: "provider:preferences",
-          thread: {
-            threadId,
-            providerSessionId: "provider:preferences",
-            providerInstanceId: ProviderInstanceId.make("codex"),
-          },
-          client: undefined,
+          thread: overrides.readOnly
+            ? undefined
+            : {
+                threadId,
+                providerSessionId: "provider:preferences",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+              },
+          client: overrides.readOnly
+            ? { sessionId: "preferences-client", label: "Review", access: "read-only" }
+            : undefined,
           capabilities: new Set(["orchestration" as const]),
           issuedAt: 0,
         }),
-        HostResources.layer.pipe(
-          Layer.provide(NativeTelemetryClient.layerTest()),
-          Layer.provide(layerSignIn),
-        ),
+        overrides.sampleHost
+          ? Layer.succeed(HostResources.HostResources, {
+              read: Effect.succeed({
+                sampledAt: 1,
+                cpuCount: 8,
+                cpuUtilization: 0.12,
+                availableMemoryBytes: 8 * 1024 ** 3,
+                totalMemoryBytes: 16 * 1024 ** 3,
+              }),
+              pressure: Stream.empty,
+              readPressure: Effect.succeed({
+                ...CALM_HOST_PRESSURE,
+                memorySnapshot: {
+                  availableMemoryBytes: 8 * 1024 ** 3,
+                  totalMemoryBytes: 16 * 1024 ** 3,
+                  commit: { usedBytes: 3, limitBytes: 4 },
+                },
+              }),
+            })
+          : HostResources.layer.pipe(
+              Layer.provide(NativeTelemetryClient.layerTest()),
+              Layer.provide(layerSignIn),
+            ),
       ),
     ),
   );
 };
+
+it.effect("checks host pressure and reports only anonymized heavy external process summaries", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const values = yield* toolkit
+      .handle("lumi_host_resources_check", { workload: "build" })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    const result = values.at(-1)?.result;
+    expect(result).toMatchObject({
+      verdict: "throttle",
+      recommendedMaxWorkers: 1,
+      recommendedNodeHeapMb: 1536,
+      commitUsedPercent: 75,
+      cpuUsedPercent: 12,
+      highLoadProcesses: [{ name: "game.exe", residentBytes: 3 * 1024 ** 3, cpuPercent: 110 }],
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(JSON.stringify(result)).not.toContain("pid");
+  }).pipe(Effect.provide(layerEnvironment({ sampleHost: true }))),
+);
+
+it.effect("a read-only caller may check host resources but cannot even preview cleanup paths", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const host = yield* toolkit
+      .handle("lumi_host_resources_check", {})
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(host.at(-1)?.result).toMatchObject({ verdict: "throttle" });
+    const denied = yield* toolkit
+      .handle("lumi_cleanup_artifacts", { dryRun: true })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(denied.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+  }).pipe(Effect.provide(layerEnvironment({ readOnly: true, sampleHost: true }))),
+);
+
+it.effect("cleanup defaults to preview and rejects unregistered workspaces", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const values = yield* toolkit
+      .handle("lumi_cleanup_artifacts", { categories: ["tempBuildArtifacts"] })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(values.at(-1)?.result).toMatchObject({
+      dryRun: true,
+      deletedItems: 0,
+      reclaimedBytes: 0,
+    });
+    const refused = yield* toolkit
+      .handle("lumi_cleanup_artifacts", { workspaceRoot: "/unregistered", dryRun: false })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(refused.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+    const omittedSelection = yield* toolkit
+      .handle("lumi_cleanup_artifacts", { dryRun: false })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(omittedSelection.at(-1)?.result).toMatchObject({
+      dryRun: false,
+      deletedItems: 0,
+      reclaimedBytes: 0,
+      candidates: [],
+    });
+  }).pipe(Effect.provide(layerEnvironment())),
+);
 
 it.effect("lumi_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");

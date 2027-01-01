@@ -2,7 +2,11 @@ import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
 
 import { wordsHast } from "~/markdown/wordsHast";
-import { splitMarkdownBlocks, splitMarkdownStreamBlocks } from "./markdownStreamBlocks";
+import {
+  createMarkdownStreamSplitter,
+  splitMarkdownBlocks,
+  splitMarkdownStreamBlocks,
+} from "./markdownStreamBlocks";
 
 // Whitespace between top-level blocks collapses in the rendered message.
 const renderMarkdown = (source: string, math = false) =>
@@ -93,6 +97,17 @@ describe("splitMarkdownBlocks", () => {
     const list =
       "- Step 1\n\n    ```sh\n    bun install\n    ```\n\n- Step 2\n\n  ```\n\t<div>\n  ```";
     expect(splitMarkdownBlocks("Intro.\n\nRead this.\n\n" + list)?.[0]).toBe("Intro.\n\n");
+  });
+
+  it("keeps independent checkpoints and rechecks rewrites and ambiguous boundaries", () => {
+    const streams = Array.from({ length: 12 }, createMarkdownStreamSplitter);
+    const first = streams.map((split, i) => split(`Reply ${i}\n\n-\n\nLast`));
+    for (const [i, split] of streams.entries()) {
+      expect(split(`Reply ${i}\n\n-\n\nLater`)?.finished).toBe(first[i]?.finished);
+      expect(split(`Reply ${i}\n\n-\n\n- item`)?.finished).toEqual([]);
+      expect(split("Updated\n\ntext")?.finished).toEqual(["Updated\n\n"]);
+      expect(split("Updated\n\n[ref]: /later")).toBeNull();
+    }
   });
 
   it("keeps splitting when a later chunk resumes from the last finished block", () => {

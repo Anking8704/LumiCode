@@ -10,6 +10,14 @@ import * as Schema from "effect/Schema";
 import { getMessages, msg, onLocaleChange } from "gt-react";
 
 import { applyWallpaperComposition } from "./wallpaper";
+import {
+  createStudioPainter,
+  defaultStudio,
+  normalizeStudio,
+  studioGlassIsOpaque,
+  THEME_STUDIO_KEY,
+  ThemeStudioSchema,
+} from "./components/settings/themeStudio.logic";
 import { applyAppearanceContrast } from "./appearanceContrast";
 import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "./appearanceFonts";
 import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
@@ -71,6 +79,23 @@ import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadR
 function startClientAppearance(): void {
   const root = document.documentElement;
   root.style.setProperty("--glass-opacity-min", `${MIN_GLASS_OPACITY}%`);
+  const paintStudio = createStudioPainter(root);
+  const readStudio = () =>
+    normalizeStudio(readLocalStorageValue(THEME_STUDIO_KEY, defaultStudio, ThemeStudioSchema));
+  let studio = readStudio();
+  const paintGlass = (settings: ClientSettings) => {
+    root.dataset.glassMaterial = settings.glassMaterial;
+    const opaque = studioGlassIsOpaque(settings.glassMaterial, settings.glassOpacity, studio.blur);
+    root.style.setProperty("--glass-opacity", `${opaque ? 100 : settings.glassOpacity}%`);
+    root.toggleAttribute("data-glass-opaque", opaque);
+  };
+  paintStudio(studio);
+  subscribeLocalStorageKey(THEME_STUDIO_KEY, () => {
+    const previousBlur = studio.blur;
+    studio = readStudio();
+    paintStudio(studio);
+    if (studio.blur !== previousBlur) paintGlass(getClientSettings());
+  });
   let applied: ClientSettings | null = null;
   let appliedSeparateFonts: boolean | null = null;
   const apply = () => {
@@ -106,10 +131,7 @@ function startClientAppearance(): void {
       previous?.glassMaterial !== settings.glassMaterial ||
       previous?.glassOpacity !== settings.glassOpacity
     ) {
-      root.dataset.glassMaterial = settings.glassMaterial;
-      const opacity = settings.glassMaterial === "solid" ? 100 : settings.glassOpacity;
-      root.style.setProperty("--glass-opacity", `${opacity}%`);
-      root.toggleAttribute("data-glass-opaque", opacity === 100);
+      paintGlass(settings);
     }
     if (
       previous?.fontFamilySans !== settings.fontFamilySans ||

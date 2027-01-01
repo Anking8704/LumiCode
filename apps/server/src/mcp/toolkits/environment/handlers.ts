@@ -12,7 +12,11 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import { ArtifactCleanupService } from "../../../maintenance/ArtifactCleanupService.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
+import { computeBudget } from "../../../resourceTelemetry/ComputeGuard.ts";
+import { highLoadProcesses, HostLoadProbe } from "../../../resourceTelemetry/HostProcessLoad.ts";
+import { ResourceTelemetry } from "../../../resourceTelemetry/ResourceTelemetry.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -303,6 +307,71 @@ const access = Effect.gen(function* () {
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
+  lumi_cleanup_artifacts: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      yield* access;
+      const cleanup = yield* ArtifactCleanupService;
+      return yield* cleanup
+        .runAuthorized(input, check)
+        .pipe(
+          Effect.catchTag("ArtifactCleanupError", (error) =>
+            Effect.fail(
+              error.code === "invalid_workspace"
+                ? invalid("Use the exact root of a registered project.")
+                : unavailable(),
+            ),
+          ),
+        );
+    }),
+  ),
+  lumi_host_resources_check: McpToolAccess.reads(({ workload }) =>
+    Effect.gen(function* () {
+      yield* access;
+      const host = yield* HostResources.HostResources;
+      const telemetry = Option.getOrUndefined(yield* Effect.serviceOption(ResourceTelemetry));
+      const [snapshot, pressure, sample] = yield* Effect.all(
+        [host.read, host.readPressure, yield* HostLoadProbe],
+        { concurrency: 3 },
+      );
+      const app = telemetry ? yield* telemetry.latest : undefined;
+      const own = new Set(app?.processes.map((p) => p.identity.pid));
+      own.add(process.pid);
+      const heavy = highLoadProcesses(sample, own, snapshot.cpuCount);
+      const aggregate = app?.groups.allT3;
+      const commit = pressure.memorySnapshot?.commit;
+      const budget = computeBudget(
+        { ...snapshot, ...(commit ? { commit } : {}) },
+        pressure,
+        snapshot,
+        {
+          ...(workload ? { workload } : {}),
+          highLoad: heavy.length > 0,
+          fullScreen: sample?.fullScreen === true,
+          processesUnavailable: sample === null,
+        },
+      );
+      return {
+        ...budget,
+        sampledAt: snapshot.sampledAt,
+        cpuCount: snapshot.cpuCount,
+        cpuUsedPercent:
+          snapshot.cpuUtilization === null ? null : Math.round(snapshot.cpuUtilization * 100),
+        lumiCode: aggregate?.processCount
+          ? {
+              scope: "application" as const,
+              residentBytes: aggregate.currentRssBytes,
+              cpuPercent: aggregate.currentCpuPercent,
+            }
+          : {
+              scope: "server" as const,
+              residentBytes: process.memoryUsage.rss(),
+              cpuPercent: sample?.processes.find((p) => p.pid === process.pid)?.cpuPercent ?? null,
+            },
+        fullScreen: sample?.fullScreen ?? null,
+        highLoadProcesses: heavy,
+      };
+    }),
+  ),
   lumi_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const { descriptor, settings } = yield* access;

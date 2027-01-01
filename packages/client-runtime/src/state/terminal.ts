@@ -39,6 +39,13 @@ import {
 } from "./terminalSession.ts";
 import { terminalOutputText } from "./terminalOutput.ts";
 
+export { setThreadSnapshotIdleMs } from "./threadRetention.ts";
+
+export interface TerminalCacheBudget {
+  readonly maxBuffers: number;
+  readonly maxBytes: number;
+}
+
 interface TerminalMetadataFeed {
   readonly terminals: ReadonlyArray<TerminalSummary>;
   readonly snapshotId: string | symbol;
@@ -69,8 +76,22 @@ export function createTerminalEnvironmentAtoms<R, E>(
     readonly input: { readonly threadId: string; readonly terminalId?: string | undefined };
   }) => JSON.stringify([environmentId, input.threadId, input.terminalId ?? null]);
   const lifecycleConcurrency = { mode: "serial" as const, key: terminalThreadKey };
-  const MAX_CACHED_TERMINAL_BUFFERS = 64;
+  let cacheBudget: TerminalCacheBudget = { maxBuffers: 64, maxBytes: 64 * DEFAULT_MAX_TERMINAL_BUFFER_BYTES };
   const cachedBuffers = new Map<string, CachedTerminalBuffer>();
+  const attached = new Map<string, number>();
+  let cachedBytes = 0;
+  const dropBuffer = (key: string) => {
+    cachedBytes -= cachedBuffers.get(key)?.buffer.output.retainedBytes ?? 0;
+    cachedBuffers.delete(key);
+  };
+  const trim = (releaseIdle = false) => {
+    const before = cachedBuffers.size;
+    for (const key of cachedBuffers.keys()) {
+      if (!releaseIdle && cachedBuffers.size <= cacheBudget.maxBuffers && cachedBytes <= cacheBudget.maxBytes) break;
+      if (!attached.has(key)) dropBuffer(key);
+    }
+    return before - cachedBuffers.size;
+  };
   const attachLaunchSignature = (
     input: EnvironmentRpcInput<typeof WS_METHODS.terminalAttach>,
   ): string => {
@@ -102,16 +123,14 @@ export function createTerminalEnvironmentAtoms<R, E>(
     attachSignature?: string,
   ) => {
     const existingSignature = cachedBuffers.get(key)?.attachSignature;
-    cachedBuffers.delete(key);
+    dropBuffer(key);
     if (buffer.version === 0 || buffer.status === "closed") return;
     cachedBuffers.set(key, {
       buffer,
       attachSignature: attachSignature ?? existingSignature,
     });
-    if (cachedBuffers.size > MAX_CACHED_TERMINAL_BUFFERS) {
-      const oldest = cachedBuffers.keys().next().value;
-      if (oldest !== undefined) cachedBuffers.delete(oldest);
-    }
+    cachedBytes += buffer.output.retainedBytes;
+    if (cachedBuffers.size > cacheBudget.maxBuffers || cachedBytes > cacheBudget.maxBytes) trim();
   };
   const incrementalCursor = (buffer: TerminalBufferState) =>
     buffer.sessionGeneration !== null && buffer.lastSequence !== null
@@ -190,9 +209,20 @@ export function createTerminalEnvironmentAtoms<R, E>(
       }),
     );
     // Do not emit a cached pre-detach buffer as authoritative before the server responds.
-    return resumable === undefined
+    const stream = resumable === undefined
       ? Stream.concat(Stream.fromEffect(Effect.sync(() => latest)), updates)
       : updates;
+    return stream.pipe(
+      Stream.onStart(Effect.sync(() => {
+        attached.set(cacheKey, (attached.get(cacheKey) ?? 0) + 1);
+      })),
+      Stream.ensuring(Effect.sync(() => {
+        const remaining = (attached.get(cacheKey) ?? 1) - 1;
+        if (remaining) attached.set(cacheKey, remaining);
+        else attached.delete(cacheKey);
+        trim();
+      })),
+    );
   };
   const metadataFeed = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:terminal:metadata",
@@ -318,6 +348,11 @@ export function createTerminalEnvironmentAtoms<R, E>(
   };
   return {
     ...atoms,
+    setCacheBudget: (budget: TerminalCacheBudget) => {
+      cacheBudget = budget;
+      trim();
+    },
+    releaseIdleBuffers: () => trim(true),
     createSession: (options: TerminalSessionOptions) => createTerminalSession(atoms, options),
   };
 }

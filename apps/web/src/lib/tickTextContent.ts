@@ -1,5 +1,6 @@
 import { type ClockStore, durationClock, secondTick } from "@t3tools/client-runtime/clock";
 import { formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { subscribeWhileActive } from "./documentActivity";
 import type { MessageResolver } from "~/i18n/messages";
 
 export function tickLiveDuration(startedAtMs: number, resolve: MessageResolver) {
@@ -27,6 +28,9 @@ export function tickTextContent(
       if (node.textContent !== text) node.textContent = text;
     };
     write();
-    return live ? (clock ?? secondTick).subscribe(write) : undefined;
+    if (!live) return;
+    const view = node.ownerDocument.defaultView;
+    const { subscribe } = clock ?? secondTick;
+    return view ? subscribeWhileActive(view, subscribe, write) : subscribe(write);
   };
 }

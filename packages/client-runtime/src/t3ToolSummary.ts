@@ -1528,6 +1528,21 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "host-resources":
+      label = done
+        ? resolve(msg("Checked host resources"))
+        : resolve(msg("Tried to check host resources"));
+      break;
+    case "artifact-preview":
+      label = done
+        ? resolve(msg("Previewed artifact cleanup"))
+        : resolve(msg("Tried to preview artifact cleanup"));
+      break;
+    case "artifact-cleanup":
+      label = done
+        ? resolve(msg("Ran artifact cleanup"))
+        : resolve(msg("Tried to run artifact cleanup"));
+      break;
     case "environment-read": {
       const count = selected.length;
       label = done

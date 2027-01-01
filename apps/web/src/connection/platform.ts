@@ -58,9 +58,9 @@ import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   desktopLocalConnectionId,
-  readDesktopBootstrapsResult,
   type DesktopBootstrapsRead,
 } from "./desktopLocal";
+import { subscribeDesktopBootstraps } from "./useDesktopLocalBootstraps";
 import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
@@ -592,8 +592,6 @@ const loadSecondaryConnectionRegistration = Effect.fn(
   };
 });
 
-// The bridge has no topology event. Cache registrations until bearer credentials near expiry.
-const PLATFORM_POLL_INTERVAL = "3 seconds";
 const SECONDARY_BEARER_REFRESH_SKEW_MS = 5_000;
 
 function secondaryBearerExpiresAtEpochMs(
@@ -737,13 +735,13 @@ const layerPlatformConnectionSource = Layer.effect(
     const cacheRef = yield* Ref.make(new Map<string, CachedPlatformRegistration>());
     const rejectedRef = yield* Ref.make(new Map<string, RejectedSecondaryBootstrap>());
 
-    const buildPlatformRegistrations = Effect.gen(function* () {
+    const buildPlatformRegistrations = (topologyRead: DesktopBootstrapsRead) => Effect.gen(function* () {
+      let retry = false;
       const previous = yield* Ref.get(cacheRef);
       const nowEpochMs = yield* Clock.currentTimeMillis;
       const next = new Map<string, CachedPlatformRegistration>();
       const registrations: Array<PlatformConnectionRegistration> = [];
 
-      const topologyRead = readDesktopBootstrapsResult();
       const primaryTopologyRead = readPrimaryEnvironmentTargetResult(topologyRead);
       const retainedPrimary = primaryRegistrationToRetainAfterTopologyRead(
         previous,
@@ -779,7 +777,7 @@ const layerPlatformConnectionSource = Layer.effect(
             const cacheEntry = { signature, registration: built.value };
             next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cacheEntry);
             registrations.push(built.value);
-          }
+          } else retry = true;
         }
       }
 
@@ -839,7 +837,7 @@ const layerPlatformConnectionSource = Layer.effect(
             ),
             Effect.tapError((error) =>
               isRejectedBootstrapCredentialError(error)
-                ? // Start backoff at rejection; this poll can outlast the first delay.
+                ? // Start backoff at rejection since the exchange can outlast the first delay.
                   Clock.currentTimeMillis.pipe(
                     Effect.map((rejectedAtEpochMs) =>
                       nextRejected.set(
@@ -852,7 +850,7 @@ const layerPlatformConnectionSource = Layer.effect(
                       ),
                     ),
                   )
-                : Effect.void,
+                : Effect.sync(() => { retry = bootstrap.bootstrapToken !== undefined || retry; }),
             ),
             Effect.option,
           );
@@ -882,13 +880,35 @@ const layerPlatformConnectionSource = Layer.effect(
       }
 
       yield* Ref.set(cacheRef, next);
-      return registrations as ReadonlyArray<PlatformConnectionRegistration>;
+      const now = yield* Clock.currentTimeMillis;
+      let delay = retry ? 10_000 : Infinity;
+      for (const item of next.values()) {
+        if (item.refreshAtEpochMs !== undefined) delay = Math.min(delay, Math.max(5_000, item.refreshAtEpochMs - now));
+      }
+      return { registrations: registrations as ReadonlyArray<PlatformConnectionRegistration>, delay };
     }).pipe(Effect.provide(FetchHttpClient.layer));
 
     return PlatformConnectionSource.PlatformConnectionSource.of({
-      registrations: Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
-        Stream.mapEffect(() => buildPlatformRegistrations),
-      ),
+      registrations: Stream.unwrap(Effect.gen(function* () {
+        const changes = yield* Queue.sliding<void>(1);
+        let latest: DesktopBootstrapsRead;
+        let renewal: ReturnType<typeof setTimeout> | undefined;
+        const signal = () => { Queue.offerUnsafe(changes, undefined); };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => subscribeDesktopBootstraps((read) => {
+            latest = read;
+            signal();
+          })),
+          (stop) => Effect.sync(() => { clearTimeout(renewal); stop(); }),
+        );
+        return Stream.fromQueue(changes).pipe(Stream.mapEffect(() => Effect.gen(function* () {
+          clearTimeout(renewal);
+          const { registrations, delay } = yield* buildPlatformRegistrations(latest);
+          // Credential renewals remain scheduled while hidden and use the in-memory topology.
+          if (Number.isFinite(delay)) renewal = setTimeout(signal, Math.min(delay, 2_147_483_647));
+          return registrations;
+        })));
+      })),
     });
   }),
 );

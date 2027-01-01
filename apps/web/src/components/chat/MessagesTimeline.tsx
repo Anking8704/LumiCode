@@ -45,6 +45,8 @@ import { flushSync } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
@@ -108,7 +110,7 @@ import {
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
-  isTimelineMinimapTurnVisible,
+  lowerBoundTurn,
   resolveTimelineMinimapVisibleRange,
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
@@ -578,6 +580,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
+  const litStripsRef = useRef(new Set<HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
 
@@ -1109,26 +1112,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           firstBufferedRow.getBoundingClientRect().top
         : state.scroll;
     const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
-    // Long threads share a strip between items; it is in view if any of them is.
-    const stripsInView = new Map<HTMLSpanElement, boolean>();
-    for (const [index, item] of minimapItems.entries()) {
-      const strip = minimapStripMap.get(item.id);
-      if (!strip) continue;
-      const inView = isTimelineMinimapTurnVisible(
-        item.rowIndex,
-        minimapItems[index + 1]?.rowIndex,
-        visibleRange.start,
-        visibleRange.end,
-      );
-      stripsInView.set(strip, inView || stripsInView.get(strip) === true);
-    }
-    for (const [strip, inView] of stripsInView) {
-      const next = inView ? "true" : "false";
-      // Avoid dirtying style state on every scroll tick for unchanged strips.
-      if (strip.dataset.inView !== next) {
-        strip.dataset.inView = next;
-      }
-    }
+    const atEnd =
+      viewport !== undefined &&
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
     // Ignore rows ending within the offset minimap navigation leaves above its target, or
     // Next turn keeps retargeting the same row. 1px absorbs device-pixel scroll rounding.
     const currentInset = TIMELINE_MINIMAP_TARGET_OFFSET + 1;
@@ -1142,23 +1128,65 @@ const ConversationTimeline = memo(function ConversationTimeline({
       visibleEnd: currentRange.end,
       rowIndices: minimapRowIndices,
     });
+    // Resolve all geometry first, then update just the union of old and new visible strips.
+    const litStrips = litStripsRef.current;
+    const visible = new Set<HTMLSpanElement>();
+    if (visibleRange.start !== null && visibleRange.end !== null) {
+      const first = Math.max(0, lowerBoundTurn(minimapRowIndices, visibleRange.start + 1) - 1);
+      for (
+        let i = first;
+        i < minimapItems.length && minimapRowIndices[i]! <= visibleRange.end;
+        i++
+      ) {
+        const strip = minimapStripMap.get(minimapItems[i]!.id);
+        if (strip) visible.add(strip);
+      }
+    }
+    for (const strip of litStrips) {
+      if (!visible.has(strip)) {
+        strip.dataset.inView = "false";
+        litStrips.delete(strip);
+      }
+    }
+    for (const strip of visible) {
+      if (!litStrips.has(strip)) {
+        strip.dataset.inView = "true";
+        litStrips.add(strip);
+      }
+    }
     minimapRef.current?.setCurrentIndex(nextCurrentIndex);
-    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    minimapRef.current?.setAtEnd(
-      viewport !== undefined &&
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
-    );
+    minimapRef.current?.setAtEnd(atEnd);
   });
 
+  const minimapWindow = useOwnerWindow();
   const minimapRefreshFrameRef = useRef<number | null>(null);
   const scheduleMinimapRefresh = useStableCallback(() => {
     if (minimapRefreshFrameRef.current !== null) return;
+    const activity = getDocumentActivity(minimapWindow);
+    if (!activity.visible || !activity.focused) return;
     // LegendList recycles row containers before React commits their positions.
-    minimapRefreshFrameRef.current = requestAnimationFrame(() => {
+    minimapRefreshFrameRef.current = minimapWindow.requestAnimationFrame(() => {
       minimapRefreshFrameRef.current = null;
       refreshMinimap();
     });
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resume the owning window's minimap when its visible viewport can be measured again.
+  useLayoutEffect(() => {
+    const cancel = () => {
+      if (minimapRefreshFrameRef.current === null) return;
+      minimapWindow.cancelAnimationFrame(minimapRefreshFrameRef.current);
+      minimapRefreshFrameRef.current = null;
+    };
+    const release = subscribeDocumentActivity(() => {
+      cancel();
+      scheduleMinimapRefresh();
+    }, minimapWindow);
+    return () => {
+      release();
+      cancel();
+    };
+  }, [minimapWindow, scheduleMinimapRefresh]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the minimap skips refreshes until the restore commits, and the restore can land without a scroll event
   useLayoutEffect(() => {
@@ -1748,7 +1776,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (viewportRef.current === viewport) viewportRef.current = null;
       setAttachedViewport((current) => (current === viewport ? null : current));
       if (minimapRefreshFrameRef.current !== null) {
-        cancelAnimationFrame(minimapRefreshFrameRef.current);
+        minimapWindow.cancelAnimationFrame(minimapRefreshFrameRef.current);
         minimapRefreshFrameRef.current = null;
       }
       if (layoutResizeResetFrameRef.current !== null) {
@@ -2033,6 +2061,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               hasPersistentGutter={minimapHasPersistentGutter}
               hitStrip={minimapHitStrip}
               stripMap={minimapStripMap}
+              onMarksChanged={scheduleMinimapRefresh}
               onWheel={forwardMinimapWheel}
               onSelect={jumpToTurn}
             />

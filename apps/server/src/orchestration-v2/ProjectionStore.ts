@@ -796,7 +796,13 @@ export interface ProjectionStoreV2Shape {
     event: OrchestrationV2DomainEvent,
     payloadJson: string,
     ordinal?: Statement.Fragment,
-  ) => Effect.Effect<ReadonlyArray<Statement.Statement<unknown>>, ProjectionStoreV2Error>;
+  ) => Effect.Effect<
+    {
+      readonly statements: ReadonlyArray<Statement.Statement<unknown>>;
+      readonly touch: Statement.Statement<unknown> | undefined;
+    },
+    ProjectionStoreV2Error
+  >;
   readonly applyStoredEvents: (
     events: ReadonlyArray<OrchestrationV2StoredEvent>,
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
@@ -2974,10 +2980,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       pending?: Array<Statement.Statement<unknown>>,
       ordinal?: Statement.Fragment,
       encoded?: string,
+      deferTouch?: "skip" | ((touch: Statement.Statement<unknown>) => void),
     ) => Effect.Effect<void, ProjectionStoreV2Error> =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
-        function* (event, pending, ordinal, encoded) {
+        function* (event, pending, ordinal, encoded, deferTouch) {
           const writes = pending ?? [];
           for (const [key, cached] of timelineIndexes) {
             if (cached.index.threadIds.includes(event.threadId)) timelineIndexes.delete(key);
@@ -3997,6 +4004,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
 
           if (
+            deferTouch !== "skip" &&
             event.cleanup !== true &&
             event.type !== "thread.created" &&
             event.type !== "thread.archived" &&
@@ -4035,11 +4043,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               const touch = threadTouch(sql, event.threadId, updatedAt);
               // An unchanged tool node inserts no event. Its projection and
               // the subsequent thread touch must both leave the prior row alone.
-              writes.push(
-                encoded !== undefined && event.type === "node.updated"
-                  ? sql`${touch} AND changes() > 0`
-                  : touch,
-              );
+              if (encoded !== undefined && event.type === "node.updated") {
+                writes.push(sql`${touch} AND changes() > 0`);
+              } else if (deferTouch) {
+                deferTouch(touch);
+              } else {
+                writes.push(touch);
+              }
             }
           }
           if (pending === undefined || writes.length >= 64) yield* sql.batch(writes.splice(0));
@@ -4062,7 +4072,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const last = events.at(-1);
         if (!last) return;
         const writes: Array<Statement.Statement<unknown>> = [];
-        for (const stored of events) yield* apply(stored.event, writes);
+        // Adjacent snapshots only write their own projections. No thread reader
+        // observes an intermediate timestamp, even across the 64-statement flush.
+        const isSnapshot = (event: OrchestrationV2DomainEvent) =>
+          event.cleanup !== true &&
+          (event.type === "message.updated" ||
+            event.type === "turn-item.updated" ||
+            event.type === "plan.updated");
+        for (let i = 0; i < events.length; i++) {
+          const { event } = events[i]!;
+          const next = events[i + 1]?.event;
+          const superseded =
+            next && next.threadId === event.threadId && isSnapshot(event) && isSnapshot(next);
+          yield* apply(event, writes, undefined, undefined, superseded ? "skip" : undefined);
+        }
         const batch = yield* ProviderBatchProjectionState;
         if (batch !== undefined) batch.projectedSequence = last.sequence;
         else writes.push(yield* recordProjectedSequence(sql, last.sequence));
@@ -13261,8 +13284,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       apply: (event) => apply(event),
       prepareProgress: Effect.fnUntraced(function* (event, payloadJson, ordinal) {
         const writes: Array<Statement.Statement<unknown>> = [];
-        yield* apply(event, writes, ordinal, payloadJson);
-        return writes;
+        let touch: Statement.Statement<unknown> | undefined;
+        yield* apply(event, writes, ordinal, payloadJson, (statement) => {
+          touch = statement;
+        });
+        return { statements: writes, touch };
       }),
       applyStoredEvents,
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),

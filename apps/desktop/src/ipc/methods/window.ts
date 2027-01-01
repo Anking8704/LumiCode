@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as DesktopState from "../../app/DesktopState.ts";
 
 import * as DesktopBackendConfiguration from "../../backend/DesktopBackendConfiguration.ts";
@@ -139,6 +140,7 @@ export const getAppBranding = DesktopIpc.makeSyncIpcMethod({
 export const installRelayTelemetryEnabled = Effect.fn("desktop.ipc.window.installRelayTelemetry")(
   function* () {
     const ipc = yield* DesktopIpc.DesktopIpc;
+    yield* installLocalEnvironmentEvents();
     const env = yield* HostProcess.Environment;
     const policyAllows = yield* (yield* DesktopManagedPolicy.DesktopManagedPolicy).read.pipe(
       Effect.map((found) => found?.document.limits?.telemetry !== false),
@@ -204,7 +206,7 @@ export const getWindowFullscreenState = DesktopIpc.makeSyncIpcMethod({
 export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL,
   result: Schema.Array(DesktopEnvironmentBootstrapSchema),
-  // The renderer polls this even while idle. Skip tracing the call and its backend reads.
+  // Legacy startup callers still need a synchronous first read.
   trace: false,
   handler: Effect.fnUntraced(function* () {
     const pool = yield* DesktopBackendPool.DesktopBackendPool;
@@ -255,6 +257,37 @@ export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
     }
     return bootstraps;
   }),
+});
+
+export const installLocalEnvironmentEvents = Effect.fn("desktop.ipc.window.installLocalEnvironmentEvents")(function* () {
+  const ipc = yield* DesktopIpc.DesktopIpc;
+  const windows = yield* ElectronWindow.ElectronWindow;
+  const pool = yield* DesktopBackendPool.DesktopBackendPool;
+  const channel = IpcChannels.GET_LOCAL_ENVIRONMENT_BOOTSTRAPS_CHANNEL;
+  // Push an invalidation only. Tokens are returned exclusively by a guarded
+  // invoke on the main frame, never broadcast to guests or other windows.
+  const notify = windows.sendAll(`${channel}:changed`).pipe(Effect.ignoreCause);
+  const changes = yield* pool.subscribeBootstrapChanges;
+  yield* ipc.handle({
+    channel,
+    handler: () => getLocalEnvironmentBootstraps.handler(),
+  });
+  yield* Stream.fromSubscription(changes).pipe(
+    Stream.runForEach(() => notify),
+    Effect.forkScoped,
+  );
+  yield* ipc.handle(DesktopIpc.makeIpcMethod({
+    channel: "desktop:preview-process-ids",
+    payload: Schema.Void,
+    result: Schema.Struct({ mainPid: Schema.Number, guests: Schema.Array(Schema.Number) }),
+    handler: () => Effect.sync(() => ({
+      mainPid: process.pid,
+      guests: Electron.webContents.getAllWebContents()
+        .filter((contents) => !contents.isDestroyed() && contents.getType() === "webview")
+        .map((contents) => contents.getOSProcessId())
+        .filter((pid) => pid > 0),
+    })),
+  }));
 });
 
 function extractWslDistroFromEnvironmentId(envId: string): string | null {

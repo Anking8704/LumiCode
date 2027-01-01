@@ -1,6 +1,12 @@
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, Text } from "react-native";
+import { useState, type ReactNode } from "react";
+import {useAtomValue} from "@effect/atom-react";
+import {AsyncResult} from "effect/reactivity";
+import {mobilePreferencesAtom,saveMobilePreferences} from "../state/preferences";
+import {useAtomCommand} from "../state/use-atom-command";
+import {Button} from "../components/ui/Button";
+import {SafeAreaView} from "react-native-safe-area-context";
+import { Modal,View,FlatList,Pressable, ScrollView, Text } from "react-native";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 
 import { Menu } from "../components/ui/Menu";
@@ -55,9 +61,18 @@ export function HighlightedCodeBlock(props: {
   const { code, codeStyle, textStyle } = props;
   const gt = useGT();
   const resolve = useMessages();
-  const [wrapped, setWrapped] = useState(false);
+  const preferences=useAtomValue(mobilePreferencesAtom);
+  const save=useAtomCommand(saveMobilePreferences);
+  const wrapped=AsyncResult.isSuccess(preferences)&&preferences.value.wrapCode===true;
+  const [full,setFull]=useState(false);
+  const [expanded,setExpanded]=useState(false);
+  const [selection,select]=useState<readonly [number,number]|null>(null);
+  const all=code.split("\n");
+  const collapsed=!expanded && all.length>32;
+  const preview=collapsed?all.slice(0,12).join("\n"):code;
+  const selected=selection?all.slice(selection[0],selection[1]+1).join("\n"):code;
   const lines = useMarkdownCodeHighlight({
-    code,
+    code:preview,
     language: props.language,
     theme: props.scheme,
     enabled: props.complete,
@@ -85,7 +100,7 @@ export function HighlightedCodeBlock(props: {
             );
           }),
         ];
-      }) ?? code}
+      }) ?? preview}
     </Text>
   );
   // Inside the scroller: on iOS an ancestor JS responder disables a ScrollView's panning.
@@ -109,12 +124,13 @@ export function HighlightedCodeBlock(props: {
       textStyle={textStyle}
       actions={
         <>
+          <CodeBlockHeaderButton icon="arrow.up.left.and.arrow.down.right" label={gt`Full screen`} textStyle={textStyle} onPress={()=>{select(null);setFull(true);}}/>
           <CodeBlockHeaderButton
             icon="text.alignleft"
             label={wrapped ? gt`Disable line wrap` : gt`Wrap lines`}
             textStyle={textStyle}
             active={wrapped}
-            onPress={() => setWrapped((value) => !value)}
+            onPress={() => void save({wrapCode:!wrapped})}
           />
           <CopyTextButton
             accessibilityLabel={gt`Copy code`}
@@ -139,6 +155,37 @@ export function HighlightedCodeBlock(props: {
           {content}
         </ScrollView>
       )}
+      {all.length>32?<Button tone="text" label={collapsed?gt`Show all ${{count:all.length}} lines`:gt`Collapse`} onPress={()=>setExpanded(!expanded)}/>:null}
+      {full?<Modal visible animationType="slide" onRequestClose={()=>setFull(false)}>
+        <SafeAreaView className="flex-1 bg-screen">
+          <View className="flex-row flex-wrap items-center gap-2 px-3 py-2">
+            <Button label={gt`Close`} onPress={()=>setFull(false)}/>
+            <Button tone="text" label={wrapped?gt`Disable line wrap`:gt`Wrap lines`} onPress={()=>void save({wrapCode:!wrapped})}/>
+            <Button tone="primary" label={selection?gt`Copy lines ${{first:selection[0]+1}}–${{last:selection[1]+1}}`:gt`Copy code`} onPress={()=>copyTextWithHaptic(selected)}/>
+          </View>
+          <Text className="px-4 pb-3 text-sm text-foreground-muted">{gt`Tap the first and last line to copy a range.`}</Text>
+          <CodeViewport wrapped={wrapped}>
+            <FlatList data={all} extraData={selection} style={{flex:1}} keyboardShouldPersistTaps="handled" keyExtractor={(_,i)=>String(i)}
+              renderItem={({item,index})=>{
+                const active=!!selection && index>=selection[0]&&index<=selection[1];
+                return <Pressable accessibilityRole="button" accessibilityState={{selected:active}} className={active?"min-h-9 flex-row items-start bg-primary/20 px-3 py-2":"min-h-9 flex-row items-start px-3 py-2 active:bg-card-alt"}
+                  onPress={()=>select(previous=>!previous||previous[0]!==previous[1]?[index,index]:previous[0]===index?null:[Math.min(previous[0],index),Math.max(previous[0],index)])}>
+                  <Text className="mr-3 font-mono text-xs text-foreground-muted" style={{minWidth:String(all.length).length*10}}>{index+1}</Text>
+                  <Text className="font-mono text-sm text-foreground" style={wrapped?{flex:1}:undefined}>{item||" "}</Text>
+                </Pressable>;
+              }}/>
+          </CodeViewport>
+        </SafeAreaView>
+      </Modal>:null}
     </CodeBlockFrame>
+  );
+}
+
+function CodeViewport({ wrapped, children }: { wrapped:boolean; children:ReactNode }) {
+  if (wrapped) return <View className="flex-1">{children}</View>;
+  return (
+    <ScrollView horizontal contentContainerStyle={{flexGrow:1}}>
+      {children}
+    </ScrollView>
   );
 }

@@ -19,6 +19,7 @@ import Constants from "expo-constants";
 import * as Network from "expo-network";
 import { AppState } from "react-native";
 
+import { subscribeCompanionProbe, subscribeDefaultNetwork } from "../features/agent-awareness/androidNotifications";
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
@@ -29,6 +30,7 @@ import { createMobileNetworkState } from "./network-state";
 import * as ConnectionStorage from "./storage";
 
 const mobileNetworkState = createMobileNetworkState({
+  addDefaultNetworkListener: subscribeDefaultNetwork,
   getNetworkState: () => Network.getNetworkStateAsync(),
   addNetworkStateListener: (listener) => Network.addNetworkStateListener(listener),
   addAppStateListener: (listener) => AppState.addEventListener("change", listener),
@@ -58,6 +60,14 @@ const layerWakeups = Wakeups.layer({
             });
           }),
           (subscription) => Effect.sync(() => subscription.remove()),
+        ).pipe(Effect.asVoid),
+      ),
+      Stream.callback<"application-active-probe">((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => subscribeCompanionProbe(() => {
+            if (AppState.currentState !== "active") Queue.offerUnsafe(queue, "application-active-probe");
+          })),
+          (subscription) => Effect.sync(() => subscription?.remove()),
         ).pipe(Effect.asVoid),
       ),
       managedRelayAccountChanges(appAtomRegistry).pipe(

@@ -8,6 +8,7 @@ import { AppText as Text } from "../../../../components/ui/AppText";
 import { ListChoiceRow } from "../../../../components/ui/ListChoiceRow";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../../state/preferences";
 import { useAtomCommand } from "../../../../state/use-atom-command";
+import {SettingsSwitchRow} from "../../components/SettingsSwitchRow";
 import { SettingsSection } from "../../components/SettingsSection";
 
 const TOOL_CALL_VISIBILITY_OPTIONS: ReadonlyArray<{
@@ -44,6 +45,11 @@ export function ToolCallsAppearanceSection() {
             }}
           />
         ))}
+        <SettingsSwitchRow icon="text.alignleft" label={gt`Fold superseded background updates`}
+          subtitle={gt`Collapse short agent and pull request updates once a newer reply arrives.`}
+          value={!AsyncResult.isSuccess(preferences) || preferences.value.foldBackgroundUpdates!==false}
+          disabled={!AsyncResult.isSuccess(preferences)||selected==="zen"}
+          onValueChange={value=>void savePreferences({foldBackgroundUpdates:value})}/>
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         <T>

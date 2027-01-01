@@ -1,3 +1,5 @@
+import {dropBoxRouteAtom} from "../sharing/dropBox";
+import {appAtomRegistry} from "../../state/atom-registry";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
@@ -150,7 +152,27 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt`Saved computers`, Object.keys(savedConnectionsById).length)]}
+      connections={[
+        environmentsRow(gt`Saved computers`, Object.keys(savedConnectionsById).length),
+        {
+          id: "drop-box",
+          icon: "tray.and.arrow.down",
+          label: gt`Drop Box`,
+          onPress: () => appAtomRegistry.set(dropBoxRouteAtom, { mode: "inbox" }),
+        },
+        {
+          id: "approvals",
+          icon: "checkmark.circle",
+          label: gt`Review approvals`,
+          onPress: () => appAtomRegistry.set(dropBoxRouteAtom, { mode: "approvals" }),
+        },
+        {
+          id: "SettingsNotifications",
+          icon: "bell.badge",
+          label: gt`Notifications`,
+          target: "SettingsNotifications",
+        },
+      ]}
     />
   );
 }

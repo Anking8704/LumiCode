@@ -1,8 +1,8 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
-export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
+export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi", "antigravity", "codebuddy", "cursor", "geminiCli", "opencode", "customFile"]);
 export type AgentSessionSource = typeof AgentSessionSource.Type;
 
 export const AgentSessionImportSource = Schema.Struct({
@@ -89,3 +89,70 @@ export class AgentSessionScanError extends Schema.TaggedError<AgentSessionScanEr
     return `Failed to scan agent sessions during ${this.operation}.`;
   }
 }
+
+const SessionHandle = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+export const AGENT_SESSION_SELECTION_LIMIT = 100;
+
+export const AgentSessionSummary = Schema.Struct({
+  id: SessionHandle,
+  source: AgentSessionSource,
+  title: TrimmedNonEmptyString,
+  model: Schema.NullOr(Schema.String),
+  cwd: Schema.NullOr(Schema.String),
+  messageCount: NonNegativeInt,
+  updatedAt: IsoDateTime,
+  importedThreadId: Schema.NullOr(ThreadId),
+  alreadyImported: Schema.Boolean,
+});
+export type AgentSessionSummary = typeof AgentSessionSummary.Type;
+
+// Handles are issued by the server. Only explicit path inspection accepts a filesystem path.
+export const AgentSessionBrowseInput = Schema.Struct({
+  source: Schema.optionalKey(AgentSessionSource),
+  cursor: Schema.optionalKey(SessionHandle),
+});
+export type AgentSessionBrowseInput = typeof AgentSessionBrowseInput.Type;
+
+export const AgentSessionBrowseResult = Schema.Struct({
+  sessions: Schema.Array(AgentSessionSummary),
+  nextCursor: Schema.NullOr(SessionHandle),
+  truncated: Schema.Boolean,
+  skippedCount: NonNegativeInt,
+});
+export type AgentSessionBrowseResult = typeof AgentSessionBrowseResult.Type;
+
+export const AgentSessionInspectPathInput = Schema.Struct({
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+});
+export type AgentSessionInspectPathInput = typeof AgentSessionInspectPathInput.Type;
+export const AgentSessionInspectPathResult = AgentSessionBrowseResult;
+export type AgentSessionInspectPathResult = typeof AgentSessionInspectPathResult.Type;
+
+export const AgentSessionPreviewInput = Schema.Struct({ id: SessionHandle });
+export type AgentSessionPreviewInput = typeof AgentSessionPreviewInput.Type;
+export const AgentSessionPreviewResult = Schema.Struct({
+  available: Schema.Boolean,
+  messages: Schema.Array(Schema.Struct({
+    role: Schema.Literals(["user", "assistant"]),
+    text: Schema.String,
+    createdAt: IsoDateTime,
+    clipped: Schema.Boolean,
+  })),
+  omittedMessageCount: NonNegativeInt,
+});
+export type AgentSessionPreviewResult = typeof AgentSessionPreviewResult.Type;
+
+export const AgentSessionImportSelectedInput = Schema.Struct({
+  ...AgentSessionImportInput.fields,
+  ids: Schema.Array(SessionHandle).check(Schema.isMinLength(1), Schema.isMaxLength(AGENT_SESSION_SELECTION_LIMIT)),
+  workspace: Schema.optionalKey(Schema.Literals(["project", "original"])),
+});
+export type AgentSessionImportSelectedInput = typeof AgentSessionImportSelectedInput.Type;
+
+export const AgentSessionImportSelectedResult = Schema.Struct({
+  ...AgentSessionImportResult.fields,
+  threadIds: Schema.Array(ThreadId),
+  skippedIds: Schema.Array(SessionHandle),
+  updatedCount: NonNegativeInt,
+});
+export type AgentSessionImportSelectedResult = typeof AgentSessionImportSelectedResult.Type;

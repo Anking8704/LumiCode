@@ -182,6 +182,7 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
     sampleIntervalMs: initialNativeHealth.sampleIntervalMs,
     processes: initialMerge.processes,
     groups: initialMerge.groups,
+    memoryBreakdown: ResourceAttribution.processMemoryBreakdown(initialMerge.processes),
     power: Option.match(initialDesktop, {
       onNone: () => unknownPower(initialReadAt),
       onSome: (desktop) => desktop.power,
@@ -295,6 +296,7 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
           sampleIntervalMs: nativeHealth.sampleIntervalMs,
           processes: merged.processes,
           groups: merged.groups,
+          memoryBreakdown: ResourceAttribution.processMemoryBreakdown(merged.processes),
           power: Option.match(desktopSnapshot, {
             onNone: () => unknownPower(readAt),
             onSome: (desktop) => desktop.power,

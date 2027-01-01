@@ -28,6 +28,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
+  lowerBoundTurn,
+  resolveTimelineMinimapCurrentIndex,
+  isTimelineMinimapTurnVisible,
   deriveMessagesTimelineRows,
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
@@ -35,6 +38,23 @@ import {
   workEntryDisplayLabel,
   workEntryIsVisibleInGroup,
 } from "./MessagesTimeline.logic";
+
+it("matches minimap highlights and navigation across partial turns and gaps", () => {
+  const rowIndices = [3, 5, 17, 22, 24];
+  for (let start = 0; start < 30; start++) {
+    for (let end = start; end < 30; end++) {
+      const visible = rowIndices.filter((row, i) =>
+        isTimelineMinimapTurnVisible(row, rowIndices[i + 1], start, end),
+      );
+      const first = Math.max(0, lowerBoundTurn(rowIndices, start + 1) - 1);
+      expect(rowIndices.slice(first, lowerBoundTurn(rowIndices, end + 1))).toEqual(visible);
+      const current = visible.find((row) => row >= start) ?? visible[0];
+      expect(
+        resolveTimelineMinimapCurrentIndex({ rowIndices, visibleStart: start, visibleEnd: end }),
+      ).toBe(current === undefined ? null : rowIndices.indexOf(current));
+    }
+  }
+});
 
 describe("deriveMessagesTimelineRows", () => {
   it.each(["waiting"] as const)(

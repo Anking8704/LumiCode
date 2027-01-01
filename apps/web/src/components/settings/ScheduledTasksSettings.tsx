@@ -13,6 +13,7 @@ import {
   Clock3Icon,
   CopyIcon,
   FlaskConicalIcon,
+  HistoryIcon,
   InboxIcon,
   MessageSquareIcon,
   MoreHorizontalIcon,
@@ -34,6 +35,7 @@ import type {
   ScheduledTaskSendMode,
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliverySummary,
+  ScheduledTaskWithTiming,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -78,6 +80,10 @@ import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
+import { ScheduledTasksStudioHeader } from "./ScheduledTasksStudioHeader";
+import { ScheduledTaskHistoryDrawer, ScheduledTaskRunBadge } from "./ScheduledTaskHistoryDrawer";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
+import { usePlaybooksStudio } from "../playbooks/playbooksStore";
 import {
   useEnvironment,
   useEnvironmentHttpBaseUrl,
@@ -85,11 +91,12 @@ import {
 } from "../../state/environments";
 import {
   useDestinationThreadShells,
+  useProject,
   useProjects,
   useQuietThreadShellSelector,
 } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
@@ -120,6 +127,7 @@ import {
   matchesScheduledTaskScope,
   scheduleFromDraft,
   scheduleLabel,
+  scheduledRunDuration,
   scheduledTaskDefaultModel,
   weekdayShortLabel,
   taskToDraft,
@@ -405,27 +413,15 @@ function deliveryOutcomeVariant(outcome: string) {
   return "outline";
 }
 
-const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string | Msg> = {
-  never: msg("Never run"),
-  running: msg({ context: "scheduled task run status" })`Running`,
-  succeeded: msg("Succeeded"),
-  failed: msg({ context: "scheduled task run status" })`Failed`,
-};
-
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
-  if (status === "failed") return "error";
-  if (status === "succeeded") return "success";
-  if (status === "running") return "info";
-  return "outline";
-}
-
 export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
+  readonly playbook?: string | undefined;
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
   const { scope, environments, connectedEnvironments, environment } = useSettingsScope();
+  const seed = usePlaybooksStudio((state) => state.scheduleSeed);
   const [editor, setEditor] = useState<{
     environmentId: EnvironmentId;
     task: ScheduledTask | null;
@@ -465,12 +461,27 @@ export function ScheduledTasksSettings(target: {
     if (editor === null) setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
   }
   const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
+  // Only an opaque key travels through the URL. Prompts and filled variables stay in memory.
+  const fromPlaybook = seed && seed.key === target.playbook && seed.environmentId === target.environmentId
+    && target.taskId === undefined && matchesScheduledTaskScope(scope, seed.environmentId, seed.projectId)
+    ? seed : null;
+  const activeEditor = editor ?? (fromPlaybook ? {
+    environmentId: fromPlaybook.environmentId,
+    task: null,
+    template: {
+      projectId: fromPlaybook.projectId,
+      title: fromPlaybook.title,
+      prompt: fromPlaybook.prompt,
+      modelSelection: fromPlaybook.modelSelection,
+    },
+  } : null);
   const closeEditor = () => {
     setEditor(null);
-    if (target.taskId === undefined) return;
+    if (target.taskId === undefined && target.playbook === undefined) return;
+    if (seed && seed.key === target.playbook) usePlaybooksStudio.setState({ scheduleSeed: null });
     void navigate({
       to: "/settings/scheduled-tasks",
-      search: ({ taskId: _closed, ...rest }) => rest,
+      search: ({ taskId: _closed, playbook: _used, ...rest }) => rest,
       replace: true,
     });
   };
@@ -489,6 +500,19 @@ export function ScheduledTasksSettings(target: {
   const openCreationTemplate = creationEnvironment
     ? (template: Partial<DraftState>) =>
         setEditor({ environmentId: creationEnvironment.environmentId, task: null, template })
+    : undefined;
+  const overviewQueries = useAtomValue(
+    scheduledTasksListAtom(environmentIdsKey(connectedEnvironments.map((entry) => entry.environmentId))),
+  );
+  const overviewTasks = connectedEnvironments.flatMap((entry, index) => {
+    const query = overviewQueries[index];
+    if (query?._tag !== "Success") return [];
+    return query.value.tasks.filter((task) =>
+      matchesScheduledTaskScope(scope, entry.environmentId, task.projectId),
+    );
+  });
+  const creationProject = scope.kind === "project" || scope.kind === "checkout"
+    ? scope.members.find((member) => member.environmentId === creationEnvironment?.environmentId)
     : undefined;
   return (
     <SettingsPageContainer>
@@ -510,6 +534,13 @@ export function ScheduledTasksSettings(target: {
           </Button>
         }
       >
+        {scope.kind !== "unavailable" && overviewQueries.some((query) => query._tag === "Success") ? (
+          <ScheduledTasksStudioHeader
+            tasks={overviewTasks}
+            environmentId={creationEnvironment?.environmentId}
+            projectId={creationProject?.id}
+          />
+        ) : null}
         {scope.kind === "unavailable" ? (
           <SettingsSection title={gt`Unavailable selection`}>
             <SettingsRow title={scope.message} />
@@ -551,12 +582,12 @@ export function ScheduledTasksSettings(target: {
           </div>
         )}
       </SettingsSection>
-      {editor ? (
+      {activeEditor ? (
         <ScheduledTaskEditorDialog
-          key={`${editor.environmentId}:${editor.task?.id ?? "new"}`}
-          initialEnvironmentId={editor.environmentId}
-          task={editor.task}
-          template={editor.template}
+          key={`${activeEditor.environmentId}:${activeEditor.task?.id ?? fromPlaybook?.key ?? "new"}`}
+          initialEnvironmentId={activeEditor.environmentId}
+          task={activeEditor.task}
+          template={activeEditor.template}
           onClose={closeEditor}
         />
       ) : null}
@@ -930,7 +961,7 @@ function ScheduledTaskRow({
   onEdit,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly task: ScheduledTask;
+  readonly task: ScheduledTaskWithTiming;
   readonly timeZone: string | undefined;
   readonly onEdit: () => void;
 }) {
@@ -943,8 +974,20 @@ function ScheduledTaskRow({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [busy, setBusy] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
   const runStatus = reportedScheduledRunStatus(task);
+  const project = useProject(scopeProjectRef(environmentId, task.projectId));
+  const boundModel = useQuietThreadShellSelector(
+    task.threadId && scheduledTaskThreadMode(task) !== "new_thread"
+      ? scopeThreadRef(environmentId, task.threadId)
+      : null,
+    selectShellModel,
+  );
+  const canRun = !isWebhook && !busy && canOperate && task.blockedByPolicy === undefined
+    && runStatus !== "running" && runStatus !== "queued";
+  const duration = runStatus === "succeeded" || runStatus === "failed"
+    ? scheduledRunDuration(task.lastRunAt, task.lastRunCompletedAt) : null;
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -956,6 +999,7 @@ function ScheduledTaskRow({
   });
   const act = async (action: "toggle" | "run" | "delete") => {
     if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    if (action === "run" && !canRun) return;
     if (action === "delete") {
       const message = `${gt`Delete "${{ title: task.title }}"?`}\n${gt`This cannot be undone.`}`;
       const confirmed =
@@ -986,17 +1030,26 @@ function ScheduledTaskRow({
       title={<span dir={textDirection(task.title)}>{task.title}</span>}
       description={<span className="line-clamp-2">{task.prompt}</span>}
       status={
-        <div className="flex flex-wrap items-center gap-2">
-          <span>
-            {scheduleLabel(
-              task.schedule,
-              timestampFormat,
-              timeZone,
-              task.nextRunAt,
-              messages,
-              locale,
-            )}{" "}
-            ·{" "}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Badge variant="secondary" className="max-w-full">
+            <span className="truncate">
+              {scheduleLabel(
+                task.schedule,
+                timestampFormat,
+                timeZone,
+                task.nextRunAt,
+                messages,
+                locale,
+              )}
+            </span>
+          </Badge>
+          <Badge variant="outline" className="max-w-full">
+            <span className="max-w-44 truncate">{project?.title ?? task.projectId}</span>
+          </Badge>
+          <Badge variant="outline" className="max-w-full">
+            <span className="max-w-48 truncate">{boundModel ?? task.modelSelection.model}</span>
+          </Badge>
+          <span className="wrap-anywhere">
             {task.blockedByPolicy !== undefined ? (
               task.blockedByPolicy
             ) : !task.enabled ? (
@@ -1011,21 +1064,33 @@ function ScheduledTaskRow({
               gt`Not scheduled`
             )}
           </span>
-          {runStatus === "queued" ? (
-            <Badge variant="outline">{gt({ context: "scheduled task run status" })`Queued`}</Badge>
-          ) : runStatus !== "never" ? (
-            <Badge variant={statusVariant(runStatus)}>
-              {messages(RUN_STATUS_LABELS[runStatus])}
-            </Badge>
-          ) : null}
-          {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
-            <ScheduledTaskThreadLink environmentId={environmentId} threadId={task.threadId} />
-          ) : null}
-          {task.lastRunError ? <span className="text-destructive">{task.lastRunError}</span> : null}
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <ScheduledTaskRunBadge status={runStatus} />
+            {task.lastRunAt ? (
+              <time className="tabular-nums" dateTime={task.lastRunAt}>
+                {formatDateTimeTimestamp(task.lastRunAt, timestampFormat)}
+              </time>
+            ) : null}
+            {duration && <span className="tabular-nums">{gt`Duration ${{ duration }}`}</span>}
+            {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
+              <ScheduledTaskThreadLink environmentId={environmentId} threadId={task.threadId} />
+            ) : null}
+          </div>
+          {task.lastRunError ? <span className="line-clamp-2 text-destructive wrap-anywhere">{task.lastRunError}</span> : null}
         </div>
       }
       control={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost-muted" size="icon-sm" aria-label={gt`Run history`}
+            title={gt`Run history`} onClick={() => setHistoryOpen(true)}>
+            <HistoryIcon />
+          </Button>
+          {!isWebhook && (
+            <Button variant="outline" size="sm" disabled={!canRun} onClick={() => void act("run")}>
+              <PlayIcon />
+              {runStatus === "never" ? gt`Run now` : gt`Run again`}
+            </Button>
+          )}
           <Switch
             checked={task.enabled}
             disabled={busy || !canOperate}
@@ -1056,7 +1121,7 @@ function ScheduledTaskRow({
                   <T>Deliveries</T>
                 </MenuItem>
               ) : (
-                <MenuItem onClick={() => void act("run")}>
+                <MenuItem disabled={!canRun} onClick={() => void act("run")}>
                   <PlayIcon />
                   <T>Run now</T>
                 </MenuItem>
@@ -1068,6 +1133,15 @@ function ScheduledTaskRow({
               </MenuItem>
             </MenuPopup>
           </Menu>
+          {historyOpen ? (
+            <ScheduledTaskHistoryDrawer
+              environmentId={environmentId}
+              task={task}
+              canRun={canRun}
+              onRun={() => void act("run")}
+              onClose={() => setHistoryOpen(false)}
+            />
+          ) : null}
           {deliveriesOpen ? (
             <WebhookDeliveriesDialog
               environmentId={environmentId}
@@ -1695,7 +1769,7 @@ function ScheduledTaskEditorForm({
       : {
           ...EMPTY_DRAFT,
           ...template,
-          projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
+          projectId: template?.projectId ?? defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
   // Pinned first. The chosen project stays listed after it is archived.
