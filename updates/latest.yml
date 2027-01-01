@@ -1,9 +1,9 @@
-version: 0.3.0
+version: 0.3.1
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.0/LumiCode-0.3.0-x64.exe
-    sha512: fzb4FXyePTOn76EP48g2aPqSOMWTICy7xToUa/39QRPKIucnXnBUzMeL/4R2MEMYnrtOQRGg/pfKVqn2fWeu5A==
-    size: 243529453
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.0/LumiCode-0.3.0-x64.exe
-sha512: fzb4FXyePTOn76EP48g2aPqSOMWTICy7xToUa/39QRPKIucnXnBUzMeL/4R2MEMYnrtOQRGg/pfKVqn2fWeu5A==
-releaseDate: '2026-12-31T19:26:07.585Z'
-releaseNotes: "LumiCode v0.3.0 旗舰大版本（Windows + Android 双端同步升级）：1) 全能多 Agent 对话直接导入中心（Codex/Claude/Antigravity/CodeBuddy/WorkBuddy/Cursor/Gemini CLI/OpenCode/手选文件）；2) 16GB 引擎级内存重构与实时资源仪表盘（Windows 原生 Commit 监控、无损闲置内存释放、自适应内存预算）；3) Android v0.3.0 重做（随身监工常驻通知、跨设备双向投送盒 Drop Box、小屏回复阅读器、Wi-Fi 自动重连、APK 断点续传）；4) Frostveil 2.0、主题工坊、Activity Timeline 2.0、自由分屏与子代理优先面板；5) 全仓历史会话瞬搜（FTS5）+ SOP 剧本与定时任务工作室；6) 全模型资源前置自检与完工安全清理守卫；7) 激进级全栈性能重铸与 11 语言同步。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.1/LumiCode-0.3.1-x64.exe
+    sha512: yOPMyYk+UgVo8bWEuKnkHqxJxgpVlWEZODChAGjhAGYyFczG+oFkpvn1Ilpc5Ebv9aJ3BVwvuoFPW4yj3PfseA==
+    size: 243561343
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.1/LumiCode-0.3.1-x64.exe
+sha512: yOPMyYk+UgVo8bWEuKnkHqxJxgpVlWEZODChAGjhAGYyFczG+oFkpvn1Ilpc5Ebv9aJ3BVwvuoFPW4yj3PfseA==
+releaseDate: '2027-01-01T15:37:11.194Z'
+releaseNotes: "LumiCode v0.3.1（Windows）：新增「服务商免费额度与福利中心」（覆盖 WorkBuddy/Qoder/Codex/Antigravity/Claude/Grok/千问/Kimi/MiniMax/GLM/DeepSeek/Kiro 等 12 家 + 自由新增自定义福利）、桌面安全持久登录网页窗与一键唤起本机客户端、完全可自定义的自动代领 SOP 剧本与定时任务联动；同时彻底修复正常内存压力下侧栏与诊断页显示「暂无法读取内存状态」以及 16GB 自动内存档未读取总内存的问题。Android 端保持 v0.3.0。"
