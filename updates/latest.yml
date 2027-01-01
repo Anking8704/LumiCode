@@ -1,9 +1,9 @@
-version: 0.2.9
+version: 0.3.0
 files:
-  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.9/LumiCode-0.2.9-x64.exe
-    sha512: scUOcKhs1o2JiYfAbc8p1OWe2qJZYWjnFQhyU+rF32MjoY7X4mw8dQCsrRz535QSJab4jPcvFfWPZCCZU/NmqA==
-    size: 243372865
-path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.2.9/LumiCode-0.2.9-x64.exe
-sha512: scUOcKhs1o2JiYfAbc8p1OWe2qJZYWjnFQhyU+rF32MjoY7X4mw8dQCsrRz535QSJab4jPcvFfWPZCCZU/NmqA==
-releaseDate: '2026-12-31T14:06:07.139Z'
-releaseNotes: "LumiCode v0.2.9：全线切换至 12 线程并发分片 + 断点续传极速下载引擎——覆盖 Antigravity（独立版绕过 agy 单线程 10 分钟超时直下官方包 + 托管版）、Codex（托管/自定义路径）与 Windows 桌面本体更新器（Electron.net.request 显式接管 GitHub 跨域 302 重定向并发下载，本地文件系统/大小/校验错误严格不回退重下），并实时显示 MB 与 MB/s 下载速度。"
+  - url: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.0/LumiCode-0.3.0-x64.exe
+    sha512: fzb4FXyePTOn76EP48g2aPqSOMWTICy7xToUa/39QRPKIucnXnBUzMeL/4R2MEMYnrtOQRGg/pfKVqn2fWeu5A==
+    size: 243529453
+path: https://hk.gh-proxy.org/https://github.com/Anking8704/LumiCode/releases/download/v0.3.0/LumiCode-0.3.0-x64.exe
+sha512: fzb4FXyePTOn76EP48g2aPqSOMWTICy7xToUa/39QRPKIucnXnBUzMeL/4R2MEMYnrtOQRGg/pfKVqn2fWeu5A==
+releaseDate: '2026-12-31T19:26:07.585Z'
+releaseNotes: "LumiCode v0.3.0 旗舰大版本（Windows + Android 双端同步升级）：1) 全能多 Agent 对话直接导入中心（Codex/Claude/Antigravity/CodeBuddy/WorkBuddy/Cursor/Gemini CLI/OpenCode/手选文件）；2) 16GB 引擎级内存重构与实时资源仪表盘（Windows 原生 Commit 监控、无损闲置内存释放、自适应内存预算）；3) Android v0.3.0 重做（随身监工常驻通知、跨设备双向投送盒 Drop Box、小屏回复阅读器、Wi-Fi 自动重连、APK 断点续传）；4) Frostveil 2.0、主题工坊、Activity Timeline 2.0、自由分屏与子代理优先面板；5) 全仓历史会话瞬搜（FTS5）+ SOP 剧本与定时任务工作室；6) 全模型资源前置自检与完工安全清理守卫；7) 激进级全栈性能重铸与 11 语言同步。"
