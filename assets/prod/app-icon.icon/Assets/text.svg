@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <path fill="white" transform="scale(2)" d="M14 12Q14 25 25 32L19 35L26 45Q10 38 10 26L14 29Q10 21 14 12Z"/>
+  <path fill="white" transform="translate(128) scale(-2 2)" d="M14 12Q14 25 25 32L19 35L26 45Q10 38 10 26L14 29Q10 21 14 12Z"/>
+  <path fill="white" transform="scale(2)" d="M32 11Q35 28 46 32Q35 36 32 54Q29 36 18 32Q29 28 32 11Z"/>
+</svg>

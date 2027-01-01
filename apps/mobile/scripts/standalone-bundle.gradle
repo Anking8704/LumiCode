@@ -1,0 +1,31 @@
+// Optional Gradle init script for low-memory builders. Expo and Hermes have already
+// run serially. Keep React Native's task in the graph because AGP queries its providers
+// when resolving generated resources, deep links, and assets.
+gradle.beforeProject { p ->
+  if (p.path != ':app') return
+  p.tasks.configureEach { task ->
+    if (task.name != 'createBundleReleaseJsAndAssets') return
+
+    def directory = System.getenv('LUMICODE_ANDROID_BUNDLE_DIR')
+    if (!directory || !new File(directory).isAbsolute()) {
+      throw new GradleException('Set LUMICODE_ANDROID_BUNDLE_DIR to the absolute export directory.')
+    }
+    def assets = new File(directory, 'assets')
+    def resources = new File(directory, 'res')
+    task.inputs.dir(assets).withPropertyName('precompiledApp')
+    task.inputs.dir(resources).withPropertyName('precompiledRes')
+    task.actions.clear()
+    task.doLast {
+      def bundle = new File(assets, task.bundleAssetName.get())
+      if (!bundle.isFile() || !resources.listFiles() ||
+          bundle.withInputStream { it.readNBytes(8).encodeHex().toString() } != 'c61fbc03c103191f') {
+        throw new GradleException('Expected optimized Hermes bytecode in assets and Expo resources in res.')
+      }
+      p.sync { from bundle; into task.jsBundleDir.get().asFile }
+      p.sync { from resources; into task.resourcesDir.get().asFile }
+      task.jsIntermediateSourceMapsDir.get().asFile.mkdirs()
+      task.jsSourceMapsDir.get().asFile.mkdirs()
+      logger.lifecycle("LumiCode embedded Hermes bytecode: ${bundle.length()} bytes")
+    }
+  }
+}

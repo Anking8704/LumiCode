@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="b" x2=".62" y2="1">
+      <stop stop-color="#ffaec6"/>
+      <stop offset=".56" stop-color="#ed6195"/>
+      <stop offset="1" stop-color="#9261ce"/>
+    </linearGradient>
+    <linearGradient id="g" x2=".1" y2="1">
+      <stop stop-color="white" stop-opacity=".66"/>
+      <stop offset=".55" stop-color="white" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#ffaec6" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="f" x2=".3" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#ffe8f4"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="16" fill="url(#b)" stroke="#a73985" stroke-opacity=".55"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="none" stroke="url(#g)" stroke-width="2"/>
+  <path fill="white" opacity=".12" d="M3 33V17Q3 3 17 3H47Q58 3 60 14Q45 28 3 33Z"/>
+  <g fill="url(#f)">
+  <path id="p" d="M32 27C21 22 22 13 28 9L32 13L36 9C42 13 43 22 32 27Z"/>
+  <use href="#p" transform="rotate(72 32 32)"/>
+  <use href="#p" transform="rotate(144 32 32)"/>
+  <use href="#p" transform="rotate(216 32 32)"/>
+  <use href="#p" transform="rotate(288 32 32)"/>
+  <path fill="#fff4d9" d="M32 26Q33 31 38 32Q33 33 32 38Q31 33 26 32Q31 31 32 26Z"/>
+  </g>
+</svg>

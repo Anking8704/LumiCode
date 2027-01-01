@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="b" x2=".62" y2="1">
+      <stop stop-color="#55559e"/>
+      <stop offset=".56" stop-color="#2b285e"/>
+      <stop offset="1" stop-color="#161437"/>
+    </linearGradient>
+    <linearGradient id="g" x2=".1" y2="1">
+      <stop stop-color="white" stop-opacity=".66"/>
+      <stop offset=".55" stop-color="white" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#55559e" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="f" x2=".3" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#99ccff"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="16" fill="url(#b)" stroke="#141130" stroke-opacity=".55"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="none" stroke="url(#g)" stroke-width="2"/>
+  <path fill="white" opacity=".12" d="M3 33V17Q3 3 17 3H47Q58 3 60 14Q45 28 3 33Z"/>
+  <g fill="url(#f)">
+  <path d="M34 10A22 22 0 1 0 54 37C41 49 22 39 24 23Q25 15 34 10Z"/>
+  <path fill="#f8fcff" d="M44 10Q45 19 54 21Q45 23 44 32Q42 23 34 21Q42 19 44 10Z"/>
+  <path fill="#514692" d="M15 33Q24 30 28 39Q24 36 21 38Q21 42 27 44Q16 44 15 33M18 31Q24 25 31 34L30 40Q27 30 18 31Z"/>
+  </g>
+</svg>

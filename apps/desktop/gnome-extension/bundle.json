@@ -1,0 +1,10 @@
+{
+  "uuid": "snap-shot@lumicode.app",
+  "files": [
+    "metadata.json",
+    "extension.js",
+    "captureService.js",
+    "captureFeedback.js",
+    "feedbackGeometry.js"
+  ]
+}
